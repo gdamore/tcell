@@ -1987,3 +1987,79 @@ func TestMouseDisabledPreventsNativeConsoleMouse(t *testing.T) {
 		t.Fatalf("native console mouse started despite TCELL_MOUSE=disable")
 	}
 }
+
+func TestResumeAfterResizeWhileSuspendedUpdatesSizeAndBuffer(t *testing.T) {
+	tty := &spyTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})}
+	s, err := NewTerminfoScreenFromTty(tty, OptNegotiation(false), OptAltScreen(false))
+	if err != nil {
+		t.Fatalf("failed to get screen: %v", err)
+	}
+	if err := s.Init(); err != nil {
+		t.Fatalf("failed to initialize screen: %v", err)
+	}
+	defer s.Fini()
+
+	// Wait for the single initial EventResize(80, 24) and confirm Init/engage does not duplicate it.
+	ev := waitForResizeEvent(t, s, 80, 24)
+	if ev == nil {
+		t.Fatal("timed out waiting for initial EventResize(80, 24)")
+	}
+	select {
+	case extra := <-s.EventQ():
+		if rev, ok := extra.(*EventResize); ok {
+			t.Fatalf("unexpected duplicate EventResize after Init: %v", rev)
+		}
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	if err := s.Suspend(); err != nil {
+		t.Fatalf("failed to suspend screen: %v", err)
+	}
+
+	// Shrink while suspended (missed SIGWINCH).
+	tty.MockTerm.SetSize(vt.Coord{X: 60, Y: 20})
+
+	if err := s.Resume(); err != nil {
+		t.Fatalf("failed to resume screen: %v", err)
+	}
+
+	if w, h := s.Size(); w != 60 || h != 20 {
+		t.Fatalf("after Resume: Size() = (%d, %d), want (60, 20)", w, h)
+	}
+	if waitForResizeEvent(t, s, 60, 20) == nil {
+		t.Fatal("timed out waiting for EventResize(60, 20) on Resume")
+	}
+
+	// Resizing back to the pre-suspend dimensions must grow both Size() and cell buffer.
+	tty.MockTerm.SetSize(vt.Coord{X: 80, Y: 24})
+	if waitForResizeEvent(t, s, 80, 24) == nil {
+		t.Fatal("timed out waiting for EventResize(80, 24) after Resume")
+	}
+	if w, h := s.Size(); w != 80 || h != 24 {
+		t.Fatalf("after resizing back: Size() = (%d, %d), want (80, 24)", w, h)
+	}
+
+	s.SetContent(79, 23, 'Z', nil, StyleDefault)
+	s.Show()
+	if got := tty.GetCell(vt.Coord{X: 79, Y: 23}).C; got != "Z" {
+		t.Fatalf("cell at (79, 23) = %q, want %q", got, "Z")
+	}
+}
+
+func waitForResizeEvent(t *testing.T, s Screen, wantW, wantH int) *EventResize {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-s.EventQ():
+			if rev, ok := ev.(*EventResize); ok {
+				w, h := rev.Size()
+				if w == wantW && h == wantH {
+					return rev
+				}
+			}
+		case <-deadline:
+			return nil
+		}
+	}
+}
