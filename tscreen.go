@@ -1791,9 +1791,6 @@ func (t *tScreen) engageLocked() error {
 			t.w = ws.Width
 			t.h = ws.Height
 			t.input.SetSize(ws)
-			if t.consoleMouse != nil {
-				t.consoleMouse.SetSize(ws.Width, ws.Height)
-			}
 		}
 	}
 	t.enableMouse(t.mouseFlags)

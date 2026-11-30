@@ -1989,6 +1989,10 @@ func TestMouseDisabledPreventsNativeConsoleMouse(t *testing.T) {
 }
 
 func TestResumeAfterResizeWhileSuspendedUpdatesSizeAndBuffer(t *testing.T) {
+	fm := &fakeConsoleMouse{}
+	withConsoleMouseFactory(t, func(chan<- Event) (consoleMouse, error) {
+		return fm, nil
+	})
 	tty := &spyTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})}
 	s, err := NewTerminfoScreenFromTty(tty, OptNegotiation(false), OptAltScreen(false))
 	if err != nil {
@@ -1998,6 +2002,11 @@ func TestResumeAfterResizeWhileSuspendedUpdatesSizeAndBuffer(t *testing.T) {
 		t.Fatalf("failed to initialize screen: %v", err)
 	}
 	defer s.Fini()
+
+	s.EnableMouse(MouseButtonEvents)
+	if len(fm.sizes) == 0 || fm.sizes[len(fm.sizes)-1].Width != 80 || fm.sizes[len(fm.sizes)-1].Height != 24 {
+		t.Fatalf("initial consoleMouse sizes = %+v, want (80, 24)", fm.sizes)
+	}
 
 	// Wait for the single initial EventResize(80, 24) and confirm Init/engage does not duplicate it.
 	ev := waitForResizeEvent(t, s, 80, 24)
@@ -2025,6 +2034,9 @@ func TestResumeAfterResizeWhileSuspendedUpdatesSizeAndBuffer(t *testing.T) {
 
 	if w, h := s.Size(); w != 60 || h != 20 {
 		t.Fatalf("after Resume: Size() = (%d, %d), want (60, 20)", w, h)
+	}
+	if got := fm.sizes[len(fm.sizes)-1]; got.Width != 60 || got.Height != 20 {
+		t.Fatalf("after Resume: consoleMouse size = (%d, %d), want (60, 20)", got.Width, got.Height)
 	}
 	if waitForResizeEvent(t, s, 60, 20) == nil {
 		t.Fatal("timed out waiting for EventResize(60, 20) on Resume")
