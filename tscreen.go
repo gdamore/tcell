@@ -1790,6 +1790,12 @@ func (t *tScreen) engageLocked() error {
 	ws, err := t.tty.WindowSize()
 	if err == nil && ws.Width != 0 && ws.Height != 0 {
 		t.cells.Resize(ws.Width, ws.Height)
+		t.cells.Invalidate()
+		if ws.Width != t.w || ws.Height != t.h {
+			t.w = ws.Width
+			t.h = ws.Height
+			t.input.SetSize(ws)
+		}
 	}
 	t.enableMouse(t.mouseFlags)
 	t.enablePasting(t.pasteEnabled)
