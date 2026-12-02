@@ -2064,17 +2064,28 @@ func TestCapabilitiesHas(t *testing.T) {
 	if c.Has(Capabilities{Mouse: true}) || c.Has(Capabilities{Sixel: true, Mouse: true}) {
 		t.Fatal("Has must require every requested capability")
 	}
-	// every field must take part in Has: a new field missing there would
-	// report as present
-	typ := reflect.TypeOf(Capabilities{})
+}
+
+// TestCapabilitiesAreBool pins Has's assumption: every field is a bool.
+func TestCapabilitiesAreBool(t *testing.T) {
+	typ := reflect.TypeFor[Capabilities]()
 	for i := range typ.NumField() {
-		var want Capabilities
-		reflect.ValueOf(&want).Elem().Field(i).SetBool(true)
-		if (Capabilities{}).Has(want) {
-			t.Fatalf("Has ignores field %s", typ.Field(i).Name)
+		if f := typ.Field(i); f.Type.Kind() != reflect.Bool {
+			t.Fatalf("Capabilities.%s is %s, want bool", f.Name, f.Type)
 		}
-		if !want.Has(want) {
-			t.Fatalf("Has misses field %s", typ.Field(i).Name)
-		}
+	}
+}
+
+// TestHasAllCoversNewFields: a field added to the struct is checked by Has
+// without editing it (a wider test-only struct stands in for the future).
+func TestHasAllCoversNewFields(t *testing.T) {
+	type future struct{ Clipboard, Sixel, NewCap bool }
+	have, want := future{Sixel: true}, future{Sixel: true, NewCap: true}
+	if hasAll(reflect.ValueOf(have), reflect.ValueOf(want)) {
+		t.Fatal("a new field must be required when set in want")
+	}
+	have.NewCap = true
+	if !hasAll(reflect.ValueOf(have), reflect.ValueOf(want)) {
+		t.Fatal("a new field must be satisfied when set in both")
 	}
 }

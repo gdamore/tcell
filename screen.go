@@ -15,6 +15,7 @@
 package tcell
 
 import (
+	"reflect"
 	"sync"
 	"unicode/utf8"
 
@@ -58,16 +59,18 @@ type Capabilities struct {
 
 // Has reports whether every capability set in want is also set in c.
 func (c Capabilities) Has(want Capabilities) bool {
-	return (!want.Clipboard || c.Clipboard) &&
-		(!want.Sixel || c.Sixel) &&
-		(!want.Mouse || c.Mouse) &&
-		(!want.MouseSgr || c.MouseSgr) &&
-		(!want.KittyKeyboard || c.KittyKeyboard) &&
-		(!want.KeyRelease || c.KeyRelease) &&
-		(!want.Win32Keyboard || c.Win32Keyboard) &&
-		(!want.XTermKeyboard || c.XTermKeyboard) &&
-		(!want.ResizeReports || c.ResizeReports) &&
-		(!want.TrueColor || c.TrueColor)
+	return hasAll(reflect.ValueOf(c), reflect.ValueOf(want))
+}
+
+// hasAll reports whether every true bool field of want is true in c (both
+// the same struct type): new capability fields need no change here.
+func hasAll(c, want reflect.Value) bool {
+	for i := range want.NumField() {
+		if want.Field(i).Bool() && !c.Field(i).Bool() {
+			return false
+		}
+	}
+	return true
 }
 
 // Screen represents the physical (or emulated) screen.
