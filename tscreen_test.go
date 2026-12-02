@@ -16,6 +16,7 @@ package tcell
 
 import (
 	"bytes"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -1631,9 +1632,9 @@ func TestInitRecordsCapabilities(t *testing.T) {
 	s.Unlock()
 
 	// processInitQ only records the DA1 capabilities.
-	want := CapabilitySixel | CapabilityClipboard
+	want := Capabilities{Sixel: true, Clipboard: true}
 	if got := s.Capabilities(); got != want {
-		t.Fatalf("Capabilities() = %#x, want %#x", got, want)
+		t.Fatalf("Capabilities() = %+v, want %+v", got, want)
 	}
 	if s.inlineResize || !s.haveMouseSgr {
 		t.Fatalf("modes recorded wrong: inlineResize=%v haveMouseSgr=%v", s.inlineResize, s.haveMouseSgr)
@@ -1649,38 +1650,38 @@ func TestDerivedCapabilities(t *testing.T) {
 		{
 			name: "kitty without advanced keys reports no release events",
 			scr:  &tScreen{haveKittyKbd: true, truecolor: true},
-			want: CapabilityKittyKeyboard | CapabilityTrueColor,
+			want: Capabilities{KittyKeyboard: true, TrueColor: true},
 		},
 		{
 			name: "kitty with advanced keys reports release events",
 			scr:  &tScreen{haveKittyKbd: true, advancedKeys: true},
-			want: CapabilityKittyKeyboard | CapabilityKeyRelease,
+			want: Capabilities{KittyKeyboard: true, KeyRelease: true},
 		},
 		{
 			name: "xterm keyboard never reports release events",
 			scr:  &tScreen{haveXTermKbd: true, advancedKeys: true},
-			want: CapabilityXTermKeyboard,
+			want: Capabilities{XTermKeyboard: true},
 		},
 		{
 			name: "win32 reports release events in advanced mode only",
 			scr:  &tScreen{haveWin32Kbd: true},
-			want: CapabilityWin32Keyboard,
+			want: Capabilities{Win32Keyboard: true},
 		},
 		{
 			// Derived capabilities leave the DA1 capabilities untouched.
 			name: "mouse and resize, DA1 capabilities untouched",
 			scr: &tScreen{
 				haveMouse: true, haveMouseSgr: true, inlineResize: true,
-				caps: CapabilityClipboard | CapabilitySixel,
+				caps: Capabilities{Clipboard: true, Sixel: true},
 			},
-			want: CapabilityMouse | CapabilityMouseSgr | CapabilityResizeReports | CapabilityClipboard | CapabilitySixel,
+			want: Capabilities{Mouse: true, MouseSgr: true, ResizeReports: true, Clipboard: true, Sixel: true},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.scr.derivedCapabilities()
 			if got := tt.scr.Capabilities(); got != tt.want {
-				t.Fatalf("Capabilities() = %#x, want %#x", got, tt.want)
+				t.Fatalf("Capabilities() = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -2056,11 +2057,24 @@ func TestMouseDisabledPreventsNativeConsoleMouse(t *testing.T) {
 }
 
 func TestCapabilitiesHas(t *testing.T) {
-	caps := CapabilitySixel | CapabilityClipboard
-	if !caps.Has(CapabilitySixel) || !caps.Has(CapabilitySixel|CapabilityClipboard) {
+	c := Capabilities{Sixel: true, Clipboard: true}
+	if !c.Has(Capabilities{}) || !c.Has(Capabilities{Sixel: true}) || !c.Has(c) {
 		t.Fatal("Has must report present capabilities")
 	}
-	if caps.Has(CapabilityMouse) || caps.Has(CapabilitySixel|CapabilityMouse) {
+	if c.Has(Capabilities{Mouse: true}) || c.Has(Capabilities{Sixel: true, Mouse: true}) {
 		t.Fatal("Has must require every requested capability")
+	}
+	// every field must take part in Has: a new field missing there would
+	// report as present
+	typ := reflect.TypeOf(Capabilities{})
+	for i := range typ.NumField() {
+		var want Capabilities
+		reflect.ValueOf(&want).Elem().Field(i).SetBool(true)
+		if (Capabilities{}).Has(want) {
+			t.Fatalf("Has ignores field %s", typ.Field(i).Name)
+		}
+		if !want.Has(want) {
+			t.Fatalf("Has misses field %s", typ.Field(i).Name)
+		}
 	}
 }

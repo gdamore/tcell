@@ -21,47 +21,53 @@ import (
 	"github.com/gdamore/tcell/v3/color"
 )
 
-// Capabilities is a set of terminal capabilities reported during Init.
-// New capabilities are new constants: Screen.Capabilities never changes.
-type Capabilities uint64
+// Capabilities describes terminal capabilities reported during Init.
+// New capabilities are new fields: Screen.Capabilities never changes.
+type Capabilities struct {
+	// Clipboard: OSC 52 clipboard write support was reported. Terminals may
+	// support the clipboard without reporting it, so false is not conclusive.
+	Clipboard bool
 
-const (
-	// CapabilityClipboard: OSC 52 clipboard write support was reported.
-	// Terminals may support the clipboard without reporting it, so its
-	// absence is not conclusive.
-	CapabilityClipboard Capabilities = 1 << iota
+	// Sixel: sixel graphics support (DA1, param 4).
+	Sixel bool
 
-	// CapabilitySixel: sixel graphics support (DA1, param 4).
-	CapabilitySixel
+	// Mouse: mouse reporting.
+	Mouse bool
 
-	// CapabilityMouse: mouse reporting.
-	CapabilityMouse
+	// MouseSgr: SGR mouse reporting (mode 1006).
+	MouseSgr bool
 
-	// CapabilityMouseSgr: SGR mouse reporting (mode 1006).
-	CapabilityMouseSgr
+	// KittyKeyboard: the kitty keyboard protocol.
+	KittyKeyboard bool
 
-	// CapabilityKittyKeyboard: the kitty keyboard protocol.
-	CapabilityKittyKeyboard
+	// KeyRelease: key release and repeat events are reported.
+	KeyRelease bool
 
-	// CapabilityKeyRelease: key release and repeat events are reported.
-	CapabilityKeyRelease
+	// Win32Keyboard: win32-input-mode keyboard reporting.
+	Win32Keyboard bool
 
-	// CapabilityWin32Keyboard: win32-input-mode keyboard reporting.
-	CapabilityWin32Keyboard
+	// XTermKeyboard: xterm modifyOtherKeys keyboard reporting.
+	XTermKeyboard bool
 
-	// CapabilityXTermKeyboard: xterm modifyOtherKeys keyboard reporting.
-	CapabilityXTermKeyboard
+	// ResizeReports: in-band resize reports (mode 2048).
+	ResizeReports bool
 
-	// CapabilityResizeReports: in-band resize reports (mode 2048).
-	CapabilityResizeReports
+	// TrueColor: 24-bit color.
+	TrueColor bool
+}
 
-	// CapabilityTrueColor: 24-bit color.
-	CapabilityTrueColor
-)
-
-// Has reports whether every capability in c is present.
-func (caps Capabilities) Has(c Capabilities) bool {
-	return caps&c == c
+// Has reports whether every capability set in want is also set in c.
+func (c Capabilities) Has(want Capabilities) bool {
+	return (!want.Clipboard || c.Clipboard) &&
+		(!want.Sixel || c.Sixel) &&
+		(!want.Mouse || c.Mouse) &&
+		(!want.MouseSgr || c.MouseSgr) &&
+		(!want.KittyKeyboard || c.KittyKeyboard) &&
+		(!want.KeyRelease || c.KeyRelease) &&
+		(!want.Win32Keyboard || c.Win32Keyboard) &&
+		(!want.XTermKeyboard || c.XTermKeyboard) &&
+		(!want.ResizeReports || c.ResizeReports) &&
+		(!want.TrueColor || c.TrueColor)
 }
 
 // Screen represents the physical (or emulated) screen.
@@ -295,14 +301,6 @@ type Screen interface {
 	// prevent this for security reasons.
 	GetClipboard()
 
-	// HasClipboard is true if the screen claims to support the clipboard.
-	// Note that GetClipboard may still not work, but SetClipboard should be functional.
-	// Note that many terminals that support the clipboard don't actually report that they
-	// do, so a false indication is not necessarily conclusive.
-	//
-	// Deprecated: Use Capabilities().Has(CapabilityClipboard).
-	HasClipboard() bool
-
 	// Capabilities returns the terminal capabilities reported during Init.
 	Capabilities() Capabilities
 
@@ -418,7 +416,6 @@ type screenImpl interface {
 	Tty() (Tty, bool)
 	SetClipboard([]byte)
 	GetClipboard()
-	HasClipboard() bool
 	Capabilities() Capabilities
 	ShowNotification(string, string)
 	KeyboardProtocol() KeyProtocol
