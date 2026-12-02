@@ -264,7 +264,7 @@ type tScreen struct {
 	truecolor          bool
 	noColor            bool
 	legacy             bool
-	hasClipboard       bool // true if OSC 52 reported via DA1
+	caps               Capabilities // terminal capabilities
 	finiOnce           sync.Once
 	initFiniLock       sync.Mutex
 	enterUrl           string
@@ -543,10 +543,15 @@ func (t *tScreen) processInitQ() {
 				if ev.Color && t.ncolor == 0 && !t.noColor {
 					t.ncolor = 8
 				}
-				if ev.Clipboard && t.setClipboard == "" {
-					t.setClipboard = setClipboard
+				if ev.Clipboard {
+					if t.setClipboard == "" {
+						t.setClipboard = setClipboard
+					}
+					t.caps |= CapabilityClipboard
 				}
-				t.hasClipboard = ev.Clipboard
+				if ev.Sixel {
+					t.caps |= CapabilitySixel
+				}
 				t.initted = true
 				return
 			case *eventTermName:
@@ -1816,7 +1821,31 @@ func (t *tScreen) engageLocked() error {
 	} else {
 		t.tty.NotifyResize(t.resizeQ)
 	}
+
+	t.derivedCapabilities()
 	return nil
+}
+
+// derivedCapabilities records what the negotiated state implies beyond DA1.
+func (t *tScreen) derivedCapabilities() {
+	set := func(c Capabilities, on bool) {
+		if on {
+			t.caps |= c
+		} else {
+			t.caps &^= c
+		}
+	}
+	set(CapabilityMouse, t.haveMouse)
+	set(CapabilityMouseSgr, t.haveMouseSgr)
+	set(CapabilityKittyKeyboard, t.haveKittyKbd)
+	set(CapabilityWin32Keyboard, t.haveWin32Kbd)
+	set(CapabilityXTermKeyboard, t.haveXTermKbd)
+	set(CapabilityResizeReports, t.inlineResize)
+	set(CapabilityTrueColor, t.truecolor)
+	// Release events need advanced mode: kitty is only asked for the events
+	// flag there, and win32-input-mode otherwise drops key-up events.
+	// modifyOtherKeys has no such flag.
+	set(CapabilityKeyRelease, t.advancedKeys && (t.haveKittyKbd || t.haveWin32Kbd))
 }
 
 // disengage is used to release the terminal back to support from the caller.
@@ -1969,7 +1998,11 @@ func (t *tScreen) GetClipboard() {
 }
 
 func (t *tScreen) HasClipboard() bool {
-	return t.hasClipboard
+	return t.caps.Has(CapabilityClipboard)
+}
+
+func (t *tScreen) Capabilities() Capabilities {
+	return t.caps
 }
 
 func (t *tScreen) ShowNotification(title string, body string) {

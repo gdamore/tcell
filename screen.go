@@ -21,6 +21,49 @@ import (
 	"github.com/gdamore/tcell/v3/color"
 )
 
+// Capabilities is a set of terminal capabilities reported during Init.
+// New capabilities are new constants: Screen.Capabilities never changes.
+type Capabilities uint64
+
+const (
+	// CapabilityClipboard: OSC 52 clipboard write support was reported.
+	// Terminals may support the clipboard without reporting it, so its
+	// absence is not conclusive.
+	CapabilityClipboard Capabilities = 1 << iota
+
+	// CapabilitySixel: sixel graphics support (DA1, param 4).
+	CapabilitySixel
+
+	// CapabilityMouse: mouse reporting.
+	CapabilityMouse
+
+	// CapabilityMouseSgr: SGR mouse reporting (mode 1006).
+	CapabilityMouseSgr
+
+	// CapabilityKittyKeyboard: the kitty keyboard protocol.
+	CapabilityKittyKeyboard
+
+	// CapabilityKeyRelease: key release and repeat events are reported.
+	CapabilityKeyRelease
+
+	// CapabilityWin32Keyboard: win32-input-mode keyboard reporting.
+	CapabilityWin32Keyboard
+
+	// CapabilityXTermKeyboard: xterm modifyOtherKeys keyboard reporting.
+	CapabilityXTermKeyboard
+
+	// CapabilityResizeReports: in-band resize reports (mode 2048).
+	CapabilityResizeReports
+
+	// CapabilityTrueColor: 24-bit color.
+	CapabilityTrueColor
+)
+
+// Has reports whether every capability in c is present.
+func (caps Capabilities) Has(c Capabilities) bool {
+	return caps&c == c
+}
+
 // Screen represents the physical (or emulated) screen.
 // This can be a terminal window or a physical console.  Platforms implement
 // this differently.
@@ -256,7 +299,12 @@ type Screen interface {
 	// Note that GetClipboard may still not work, but SetClipboard should be functional.
 	// Note that many terminals that support the clipboard don't actually report that they
 	// do, so a false indication is not necessarily conclusive.
+	//
+	// Deprecated: Use Capabilities().Has(CapabilityClipboard).
 	HasClipboard() bool
+
+	// Capabilities returns the terminal capabilities reported during Init.
+	Capabilities() Capabilities
 
 	// ShowNotification is used to show a desktop notification, when the terminal
 	// supports it.  Right now only terminals supporting OSC 777 support this.
@@ -371,6 +419,7 @@ type screenImpl interface {
 	SetClipboard([]byte)
 	GetClipboard()
 	HasClipboard() bool
+	Capabilities() Capabilities
 	ShowNotification(string, string)
 	KeyboardProtocol() KeyProtocol
 	Terminal() (string, string)

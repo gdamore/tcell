@@ -1619,6 +1619,73 @@ func TestProcessInitQKeyboardProtocol(t *testing.T) {
 	}
 }
 
+func TestInitRecordsCapabilities(t *testing.T) {
+	s := &tScreen{initQ: make(chan Event, 8)}
+	s.initQ <- &eventPrivateMode{Mode: vt.PmResizeReports, Status: vt.ModeNA}
+	// ModeOff still means the terminal knows the mode, so mouse SGR counts.
+	s.initQ <- &eventPrivateMode{Mode: vt.PmMouseSgr, Status: vt.ModeOff}
+	// DA1 is always last, and terminates the loop.
+	s.initQ <- &eventPrimaryAttributes{Class: 65, Color: true, Sixel: true, Clipboard: true}
+	s.Lock()
+	s.processInitQ()
+	s.Unlock()
+
+	// processInitQ only records the DA1 capabilities.
+	want := CapabilitySixel | CapabilityClipboard
+	if got := s.Capabilities(); got != want {
+		t.Fatalf("Capabilities() = %#x, want %#x", got, want)
+	}
+	if s.inlineResize || !s.haveMouseSgr {
+		t.Fatalf("modes recorded wrong: inlineResize=%v haveMouseSgr=%v", s.inlineResize, s.haveMouseSgr)
+	}
+}
+
+func TestDerivedCapabilities(t *testing.T) {
+	tests := []struct {
+		name string
+		scr  *tScreen
+		want Capabilities
+	}{
+		{
+			name: "kitty without advanced keys reports no release events",
+			scr:  &tScreen{haveKittyKbd: true, truecolor: true},
+			want: CapabilityKittyKeyboard | CapabilityTrueColor,
+		},
+		{
+			name: "kitty with advanced keys reports release events",
+			scr:  &tScreen{haveKittyKbd: true, advancedKeys: true},
+			want: CapabilityKittyKeyboard | CapabilityKeyRelease,
+		},
+		{
+			name: "xterm keyboard never reports release events",
+			scr:  &tScreen{haveXTermKbd: true, advancedKeys: true},
+			want: CapabilityXTermKeyboard,
+		},
+		{
+			name: "win32 reports release events in advanced mode only",
+			scr:  &tScreen{haveWin32Kbd: true},
+			want: CapabilityWin32Keyboard,
+		},
+		{
+			// Derived capabilities leave the DA1 capabilities untouched.
+			name: "mouse and resize, DA1 capabilities untouched",
+			scr: &tScreen{
+				haveMouse: true, haveMouseSgr: true, inlineResize: true,
+				caps: CapabilityClipboard | CapabilitySixel,
+			},
+			want: CapabilityMouse | CapabilityMouseSgr | CapabilityResizeReports | CapabilityClipboard | CapabilitySixel,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.scr.derivedCapabilities()
+			if got := tt.scr.Capabilities(); got != tt.want {
+				t.Fatalf("Capabilities() = %#x, want %#x", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestInitScreenStdio just tries to initialize the default screen using standard I/O.
 // It requires a working tty.
 func TestInitScreenStdio(t *testing.T) {
@@ -1985,5 +2052,15 @@ func TestMouseDisabledPreventsNativeConsoleMouse(t *testing.T) {
 	s.EnableMouse()
 	if fm.started != 0 {
 		t.Fatalf("native console mouse started despite TCELL_MOUSE=disable")
+	}
+}
+
+func TestCapabilitiesHas(t *testing.T) {
+	caps := CapabilitySixel | CapabilityClipboard
+	if !caps.Has(CapabilitySixel) || !caps.Has(CapabilitySixel|CapabilityClipboard) {
+		t.Fatal("Has must report present capabilities")
+	}
+	if caps.Has(CapabilityMouse) || caps.Has(CapabilitySixel|CapabilityMouse) {
+		t.Fatal("Has must require every requested capability")
 	}
 }
