@@ -181,16 +181,18 @@ func TestOptAltScroll(t *testing.T) {
 
 	on, off, locked := vt.ModeOn, vt.ModeOff, vt.ModeOnLocked
 	for _, tc := range []struct {
-		name           string
-		opts           []TerminfoScreenOption
-		reply          *vt.ModeStatus
-		query          bool
-		apply, restore string
+		name             string
+		opts             []TerminfoScreenOption
+		reply            *vt.ModeStatus
+		query            bool
+		apply, restore   string
+		external, resume string
 	}{
 		{name: "default", reply: &on},
 		{name: "disable and restore", opts: []TerminfoScreenOption{OptAltScroll(false)}, reply: &on, query: true, apply: "l", restore: "h"},
 		{name: "enable and restore", opts: []TerminfoScreenOption{OptAltScroll(true)}, reply: &off, query: true, apply: "h", restore: "l"},
-		{name: "already set", opts: []TerminfoScreenOption{OptAltScroll(false)}, reply: &off, query: true},
+		{name: "initially off, changed while suspended", opts: []TerminfoScreenOption{OptAltScroll(false)}, reply: &off, query: true, external: "h", resume: "l"},
+		{name: "initially on, changed while suspended", opts: []TerminfoScreenOption{OptAltScroll(true)}, reply: &on, query: true, external: "l", resume: "h"},
 		{name: "locked", opts: []TerminfoScreenOption{OptAltScroll(false)}, reply: &locked, query: true},
 		{name: "no reply", opts: []TerminfoScreenOption{OptAltScroll(false)}, query: true},
 		{name: "no alternate screen", opts: []TerminfoScreenOption{OptAltScroll(false), OptAltScreen(false)}, reply: &on},
@@ -226,14 +228,20 @@ func TestOptAltScroll(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkChange(tty.Output()[mark:], tc.restore)
+			resume, finalRestore := tc.apply, tc.restore
+			if tc.external != "" {
+				// A different application now controls the terminal.
+				_, _ = tty.Write([]byte("\x1b[?1007" + tc.external))
+				resume, finalRestore = tc.resume, tc.resume
+			}
 			mark = len(tty.Output())
 			if err = s.Resume(); err != nil {
 				t.Fatal(err)
 			}
-			checkChange(tty.Output()[mark:], tc.apply)
+			checkChange(tty.Output()[mark:], resume)
 			mark = len(tty.Output())
 			s.Fini()
-			checkChange(tty.Output()[mark:], tc.restore)
+			checkChange(tty.Output()[mark:], finalRestore)
 		})
 	}
 }

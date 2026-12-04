@@ -313,7 +313,7 @@ type tScreen struct {
 	altScreen          bool
 	altScroll          vt.ModeStatus
 	initialAltScroll   vt.ModeStatus
-	altScrollChanged   bool
+	altScrollApplied   bool
 	inlineResize       bool
 	haveMouse          bool
 	haveMouseSgr       bool
@@ -1640,7 +1640,7 @@ func (t *tScreen) Resume() error {
 	if t.fini {
 		return nil
 	}
-	return t.engageLocked()
+	return t.engageLocked(true)
 }
 
 func (t *tScreen) Tty() (Tty, bool) {
@@ -1730,11 +1730,11 @@ func useXTermKeyboardQuery(goos string) bool {
 func (t *tScreen) engage() error {
 	t.Lock()
 	defer t.Unlock()
-	return t.engageLocked()
+	return t.engageLocked(false)
 }
 
 // engageLocked is engage's implementation when t's lock is already held.
-func (t *tScreen) engageLocked() error {
+func (t *tScreen) engageLocked(resuming bool) error {
 	if t.tty == nil {
 		return ErrNoScreen
 	}
@@ -1795,13 +1795,14 @@ func (t *tScreen) engageLocked() error {
 		// positions without a setup command, but we don't support them.)
 		t.Print(enterCA)
 		t.Print(t.saveTitle)
-		if t.altScroll.Changeable() && t.initialAltScroll.Changeable() && t.altScroll != t.initialAltScroll {
+		// Another application may have changed the mode while suspended.
+		if t.altScroll.Changeable() && t.initialAltScroll.Changeable() && (resuming || t.altScroll != t.initialAltScroll) {
 			if t.altScroll == vt.ModeOn {
 				t.Print(vt.PmAltScroll.Enable())
 			} else {
 				t.Print(vt.PmAltScroll.Disable())
 			}
-			t.altScrollChanged = true
+			t.altScrollApplied = true
 		}
 	}
 	if t.haveWin32Kbd {
@@ -1870,13 +1871,13 @@ func (t *tScreen) disengageStart() bool {
 	}
 
 	t.running = false
-	if t.altScrollChanged {
+	if t.altScrollApplied {
 		if t.initialAltScroll == vt.ModeOn {
 			t.Print(vt.PmAltScroll.Enable())
 		} else {
 			t.Print(vt.PmAltScroll.Disable())
 		}
-		t.altScrollChanged = false
+		t.altScrollApplied = false
 	}
 	if t.inlineResize {
 		t.Print(vt.PmResizeReports.Disable())
