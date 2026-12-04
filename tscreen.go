@@ -85,6 +85,20 @@ func (o OptAltScreen) apply(t *tScreen) {
 	t.altScreen = bool(o)
 }
 
+// OptAltScroll sets whether the terminal translates wheel events to arrow
+// keys on the alternate screen when mouse reporting is disabled (DEC mode 1007).
+// If omitted, tcell leaves the mode unchanged. The setting is only applied
+// when startup negotiation reports a changeable mode; the original setting is
+// restored when the screen is suspended or finalized.
+type OptAltScroll bool
+
+func (o OptAltScroll) apply(t *tScreen) {
+	t.altScroll = vt.ModeOff
+	if o {
+		t.altScroll = vt.ModeOn
+	}
+}
+
 // OptSanitizeContent enables stripping control characters from content passed
 // to Put and PutStr. This is safer, but a little slower than leaving content
 // unsanitized.
@@ -297,6 +311,9 @@ type tScreen struct {
 	termVers           string
 	term               string // value from $TERM
 	altScreen          bool
+	altScroll          vt.ModeStatus
+	initialAltScroll   vt.ModeStatus
+	altScrollApplied   bool
 	inlineResize       bool
 	haveMouse          bool
 	haveMouseSgr       bool
@@ -567,6 +584,8 @@ func (t *tScreen) processInitQ() {
 					t.inlineResize = ev.Status.Changeable()
 				case vt.PmMouseSgr:
 					t.haveMouseSgr = ev.Status.Changeable()
+				case vt.PmAltScroll:
+					t.initialAltScroll = ev.Status
 				case vt.PmMouseButton:
 					t.haveMouse = ev.Status.Changeable()
 				case vt.PmWin32Input:
@@ -1621,7 +1640,7 @@ func (t *tScreen) Resume() error {
 	if t.fini {
 		return nil
 	}
-	return t.engageLocked()
+	return t.engageLocked(true)
 }
 
 func (t *tScreen) Tty() (Tty, bool) {
@@ -1711,11 +1730,11 @@ func useXTermKeyboardQuery(goos string) bool {
 func (t *tScreen) engage() error {
 	t.Lock()
 	defer t.Unlock()
-	return t.engageLocked()
+	return t.engageLocked(false)
 }
 
 // engageLocked is engage's implementation when t's lock is already held.
-func (t *tScreen) engageLocked() error {
+func (t *tScreen) engageLocked(resuming bool) error {
 	if t.tty == nil {
 		return ErrNoScreen
 	}
@@ -1745,6 +1764,9 @@ func (t *tScreen) engageLocked() error {
 			t.Print(vt.PmResizeReports.Query())
 			t.Print(vt.PmMouseButton.Query())
 			t.Print(vt.PmMouseSgr.Query())
+			if t.altScroll.Changeable() && t.useAltScreen() {
+				t.Print(vt.PmAltScroll.Query())
+			}
 			if !t.forceKbd {
 				t.Print(vt.PmWin32Input.Query())
 				t.Print(queryKittyKbd)
@@ -1773,6 +1795,15 @@ func (t *tScreen) engageLocked() error {
 		// positions without a setup command, but we don't support them.)
 		t.Print(enterCA)
 		t.Print(t.saveTitle)
+		// Another application may have changed the mode while suspended.
+		if t.altScroll.Changeable() && t.initialAltScroll.Changeable() && (resuming || t.altScroll != t.initialAltScroll) {
+			if t.altScroll == vt.ModeOn {
+				t.Print(vt.PmAltScroll.Enable())
+			} else {
+				t.Print(vt.PmAltScroll.Disable())
+			}
+			t.altScrollApplied = true
+		}
 	}
 	if t.haveWin32Kbd {
 		t.Print(vt.PmWin32Input.Enable())
@@ -1840,6 +1871,14 @@ func (t *tScreen) disengageStart() bool {
 	}
 
 	t.running = false
+	if t.altScrollApplied {
+		if t.initialAltScroll == vt.ModeOn {
+			t.Print(vt.PmAltScroll.Enable())
+		} else {
+			t.Print(vt.PmAltScroll.Disable())
+		}
+		t.altScrollApplied = false
+	}
 	if t.inlineResize {
 		t.Print(vt.PmResizeReports.Disable())
 	} else {

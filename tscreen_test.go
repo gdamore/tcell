@@ -119,6 +119,133 @@ func TestOptAltScreenDefault(t *testing.T) {
 	}
 }
 
+// altScrollTty supplies only the mode report and end-of-negotiation marker.
+type altScrollTty struct {
+	mu    sync.Mutex
+	out   bytes.Buffer
+	input chan string
+	reply *vt.ModeStatus
+}
+
+func (t *altScrollTty) Start() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.input = make(chan string, 2)
+	return nil
+}
+
+func (t *altScrollTty) Drain() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	close(t.input)
+	return nil
+}
+
+func (*altScrollTty) Stop() error              { return nil }
+func (*altScrollTty) Close() error             { return nil }
+func (*altScrollTty) NotifyResize(chan<- bool) {}
+func (*altScrollTty) WindowSize() (WindowSize, error) {
+	return WindowSize{Width: 80, Height: 24}, nil
+}
+
+func (t *altScrollTty) Read(b []byte) (int, error) {
+	t.mu.Lock()
+	in := t.input
+	t.mu.Unlock()
+	return copy(b, <-in), nil
+}
+
+func (t *altScrollTty) Write(b []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch string(b) {
+	case vt.PmAltScroll.Query():
+		if t.reply != nil {
+			t.input <- vt.PmAltScroll.Reply(*t.reply)
+		}
+	case requestPrimaryDA:
+		t.input <- "\x1b[?1;2c"
+	}
+	return t.out.Write(b)
+}
+
+func (t *altScrollTty) Output() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.out.String()
+}
+
+func TestOptAltScroll(t *testing.T) {
+	t.Setenv("TCELL_ALTSCREEN", "")
+	t.Setenv("TERM_PROGRAM", "")
+
+	on, off, locked := vt.ModeOn, vt.ModeOff, vt.ModeOnLocked
+	for _, tc := range []struct {
+		name             string
+		opts             []TerminfoScreenOption
+		reply            *vt.ModeStatus
+		query            bool
+		apply, restore   string
+		external, resume string
+	}{
+		{name: "default", reply: &on},
+		{name: "disable and restore", opts: []TerminfoScreenOption{OptAltScroll(false)}, reply: &on, query: true, apply: "l", restore: "h"},
+		{name: "enable and restore", opts: []TerminfoScreenOption{OptAltScroll(true)}, reply: &off, query: true, apply: "h", restore: "l"},
+		{name: "initially off, changed while suspended", opts: []TerminfoScreenOption{OptAltScroll(false)}, reply: &off, query: true, external: "h", resume: "l"},
+		{name: "initially on, changed while suspended", opts: []TerminfoScreenOption{OptAltScroll(true)}, reply: &on, query: true, external: "l", resume: "h"},
+		{name: "locked", opts: []TerminfoScreenOption{OptAltScroll(false)}, reply: &locked, query: true},
+		{name: "no reply", opts: []TerminfoScreenOption{OptAltScroll(false)}, query: true},
+		{name: "no alternate screen", opts: []TerminfoScreenOption{OptAltScroll(false), OptAltScreen(false)}, reply: &on},
+		{name: "negotiation disabled", opts: []TerminfoScreenOption{OptAltScroll(false), OptNegotiation(false)}, reply: &on},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tty := &altScrollTty{reply: tc.reply}
+			opts := append([]TerminfoScreenOption{OptTerm("xterm-256color")}, tc.opts...)
+			s, err := NewTerminfoScreenFromTty(tty, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Init(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Fini)
+
+			checkChange := func(output, want string) {
+				t.Helper()
+				for _, suffix := range []string{"h", "l"} {
+					seq := "\x1b[?1007" + suffix
+					if got := strings.Contains(output, seq); got != (suffix == want) {
+						t.Errorf("sequence %q present = %t, want %t", seq, got, suffix == want)
+					}
+				}
+			}
+			if got := strings.Contains(tty.Output(), vt.PmAltScroll.Query()); got != tc.query {
+				t.Errorf("mode query present = %t, want %t", got, tc.query)
+			}
+			checkChange(tty.Output(), tc.apply)
+			mark := len(tty.Output())
+			if err = s.Suspend(); err != nil {
+				t.Fatal(err)
+			}
+			checkChange(tty.Output()[mark:], tc.restore)
+			resume, finalRestore := tc.apply, tc.restore
+			if tc.external != "" {
+				// A different application now controls the terminal.
+				_, _ = tty.Write([]byte("\x1b[?1007" + tc.external))
+				resume, finalRestore = tc.resume, tc.resume
+			}
+			mark = len(tty.Output())
+			if err = s.Resume(); err != nil {
+				t.Fatal(err)
+			}
+			checkChange(tty.Output()[mark:], resume)
+			mark = len(tty.Output())
+			s.Fini()
+			checkChange(tty.Output()[mark:], finalRestore)
+		})
+	}
+}
+
 func TestOptEscapeTimeout(t *testing.T) {
 	tscreen := &tScreen{escapeTimeout: platformEscapeTimeout()}
 	OptEscapeTimeout(125 * time.Millisecond).apply(tscreen)
