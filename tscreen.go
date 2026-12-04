@@ -200,6 +200,7 @@ const (
 	setClipboard      = "\x1b]52;c;%s\x1b\\"          // Clipboard content is base64
 	notifyDesktop9    = "\x1b]9;%[2]s\x1b\\"          // Args are title, body (but OSC 9 only has body)
 	notifyDesktop777  = "\x1b]777;notify;%s;%s\x1b\\" // Most commonly supported
+	setPointerShape   = "\x1b]22;%s\x1b\\"            // Arg is the name of the shape
 	queryKittyKbd     = "\x1b[?u"                     // Query for Kitty keyboard support
 	enableKittyKbd    = "\x1b[=1u"                    // Technically this pushes
 	enableKittyKbdAdv = "\x1b[=31u"                   // disambiguation, events, alternate keys, all keys, text
@@ -265,8 +266,10 @@ type tScreen struct {
 	noColor            bool
 	legacy             bool
 	hasClipboard       bool // true if OSC 52 reported via DA1
+	answersPrimaryDA   bool // true if the terminal answered DA1 at startup
 	finiOnce           sync.Once
 	initFiniLock       sync.Mutex
+	engageLock         sync.Mutex // held while engaging or disengaging; take it before t's lock
 	enterUrl           string
 	exitUrl            string
 	setWinSize         string
@@ -275,7 +278,9 @@ type tScreen struct {
 	cursorColor        color.Color
 	cursorRGB          string
 	cursorFg           string
-	stopQ              chan struct{}
+	stopQ              chan struct{} // closed to stop mainLoop and the handling of input
+	readStopQ          chan struct{} // closed to stop inputLoop
+	inputDoneQ         chan struct{} // closed when inputLoop returns
 	eventQ             chan Event
 	initQ              chan Event
 	initted            bool
@@ -293,6 +298,8 @@ type tScreen struct {
 	title              string
 	setClipboard       string
 	notifyDesktop      string
+	setPointerShape    string
+	pointerShape       string // as requested by the application, "" for the default
 	termName           string
 	termVers           string
 	term               string // value from $TERM
@@ -547,6 +554,7 @@ func (t *tScreen) processInitQ() {
 					t.setClipboard = setClipboard
 				}
 				t.hasClipboard = ev.Clipboard
+				t.answersPrimaryDA = true
 				t.initted = true
 				return
 			case *eventTermName:
@@ -638,6 +646,10 @@ func (t *tScreen) prepareExtendedOSC() {
 	// newer terminals.  (There was also OSC 9 and OSC 99, but they
 	// are not as widely deployed, and OSC 9 is not unique.)
 	t.notifyDesktop = notifyDesktop777
+
+	// OSC 22 sets the shape of the mouse pointer.  Terminals disagree on
+	// the names; most of them use the names of the CSS cursor property.
+	t.setPointerShape = setPointerShape
 }
 
 func (t *tScreen) prepareCursorStyles() {
@@ -1511,16 +1523,20 @@ func (t *tScreen) mainLoop(stopQ chan struct{}) {
 	}
 }
 
-func (t *tScreen) inputLoop(stopQ chan struct{}) {
-
-	defer t.wg.Done()
+// inputLoop reads from the terminal until readStopQ is closed. It passes what
+// it reads to the main loop until stopQ or quit is closed. After that it
+// discards it, and returns early once it has read an answer to a primary
+// device attributes query (see awaitTerminal).
+func (t *tScreen) inputLoop(stopQ, readStopQ, doneQ chan struct{}) {
+	defer close(doneQ)
+	var replies primaryDAScanner
 	for {
 		readDone := make(chan bool)
 		chunk := make([]byte, 128)
 		var n int
 		var e error
 		select {
-		case <-stopQ:
+		case <-readStopQ:
 			return
 		default:
 			go func() {
@@ -1528,7 +1544,7 @@ func (t *tScreen) inputLoop(stopQ chan struct{}) {
 				close(readDone)
 			}()
 			select {
-			case <-stopQ:
+			case <-readStopQ:
 				return
 			case <-readDone:
 			}
@@ -1547,14 +1563,60 @@ func (t *tScreen) inputLoop(stopQ chan struct{}) {
 			}
 			return
 		}
-		if n > 0 {
+		if n == 0 {
+			continue
+		}
+		// Check for stopQ first, so that what the terminal sends after we
+		// stopped handling input doesn't go to keyQ just because it has room.
+		select {
+		case <-stopQ:
+		case <-t.quit:
+		default:
 			select {
 			case t.keyQ <- chunk[:n]:
+				continue
+			case <-stopQ:
 			case <-t.quit:
-				return
+			}
+		}
+		if replies.scan(chunk[:n]) {
+			return
+		}
+	}
+}
+
+// primaryDAPrefixes are the ways in which an answer to a primary device
+// attributes query can start: CSI ?, where CSI is either ESC [ or the C1
+// control U+009B, encoded in UTF-8. Each of them starts with a different byte.
+var primaryDAPrefixes = [...]string{"\x1b[?", "\xc2\x9b?"}
+
+// primaryDAScanner finds an answer to a primary device attributes query,
+// CSI ? Ps ; ... c, in what the terminal sends, which may split it anywhere.
+type primaryDAScanner struct {
+	prefix  int // which of primaryDAPrefixes we are matching
+	matched int // how much of that prefix we have seen
+}
+
+func (s *primaryDAScanner) scan(input []byte) bool {
+	for _, b := range input {
+		prefix := primaryDAPrefixes[s.prefix]
+		switch {
+		case s.matched < len(prefix) && b == prefix[s.matched]:
+			s.matched++
+		case s.matched == len(prefix) && (b >= '0' && b <= '9' || b == ';'):
+		case s.matched == len(prefix) && b == 'c':
+			s.matched = 0
+			return true
+		default:
+			s.matched = 0
+			for i, p := range primaryDAPrefixes {
+				if b == p[0] {
+					s.prefix, s.matched = i, 1
+				}
 			}
 		}
 	}
+	return false
 }
 
 func (t *tScreen) Sync() {
@@ -1602,20 +1664,24 @@ func (t *tScreen) SetSize(w, h int) {
 func (t *tScreen) Resize(int, int, int, int) {}
 
 func (t *tScreen) Suspend() error {
+	t.engageLock.Lock()
+	defer t.engageLock.Unlock()
 	t.Lock()
 	if t.fini {
 		t.Unlock()
 		return nil
 	}
-	finish := t.disengageStart()
+	finish, resetPointerShape := t.disengageStart()
 	t.Unlock()
 	if finish {
-		t.disengageFinish()
+		t.disengageFinish(resetPointerShape)
 	}
 	return nil
 }
 
 func (t *tScreen) Resume() error {
+	t.engageLock.Lock()
+	defer t.engageLock.Unlock()
 	t.Lock()
 	defer t.Unlock()
 	if t.fini {
@@ -1652,6 +1718,7 @@ func (t *tScreen) applyKnownTerminalProfile(goos, term, termProgram string) bool
 		t.restoreTitle = ""
 		t.setTitle = "\x1b]2;%s\x1b\\"
 		t.notifyDesktop = ""
+		t.setPointerShape = ""
 		t.compat.clipboardReadUnsupported = true
 		t.termName = "st"
 		return true
@@ -1709,6 +1776,8 @@ func useXTermKeyboardQuery(goos string) bool {
 // Think of this is as tcell "engaging" the clutch, as it's going to be driving the
 // terminal interface.
 func (t *tScreen) engage() error {
+	t.engageLock.Lock()
+	defer t.engageLock.Unlock()
 	t.Lock()
 	defer t.Unlock()
 	return t.engageLocked()
@@ -1727,9 +1796,13 @@ func (t *tScreen) engageLocked() error {
 	}
 
 	stopQ := make(chan struct{})
+	readStopQ := make(chan struct{})
+	inputDoneQ := make(chan struct{})
 	t.stopQ = stopQ
-	t.wg.Add(2)
-	go t.inputLoop(stopQ)
+	t.readStopQ = readStopQ
+	t.inputDoneQ = inputDoneQ
+	t.wg.Add(1)
+	go t.inputLoop(stopQ, readStopQ, inputDoneQ)
 	go t.mainLoop(stopQ)
 
 	if !t.initted {
@@ -1804,6 +1877,9 @@ func (t *tScreen) engageLocked() error {
 	if t.title != "" && t.setTitle != "" {
 		t.Printf(t.setTitle, t.title)
 	}
+	if t.pointerShape != "" {
+		t.sendPointerShape(t.pointerShape)
+	}
 	if t.negotiate && !t.legacy && useVTWindowSizeQuery(runtime.GOOS) {
 		t.Print(requestWindowSize)
 	}
@@ -1824,37 +1900,46 @@ func (t *tScreen) engageLocked() error {
 // can take over the terminal interface.  This restores the TTY mode that was
 // present when the application was first started.
 func (t *tScreen) disengage() {
+	t.engageLock.Lock()
+	defer t.engageLock.Unlock()
 	t.Lock()
-	finish := t.disengageStart()
+	finish, resetPointerShape := t.disengageStart()
 	t.Unlock()
 	if finish {
-		t.disengageFinish()
+		t.disengageFinish(resetPointerShape)
 	}
 }
 
-// disengageStart begins a disengage operation while t's lock is already held.
-// It returns true when disengageFinish must be called after releasing the lock.
-func (t *tScreen) disengageStart() bool {
+// disengageStart begins a disengage operation while t's lock and engageLock
+// are held. It returns true when disengageFinish must be called after
+// releasing t's lock, and whether disengageFinish must restore the default
+// pointer shape. engageLock must stay held until disengageFinish
+// returns, so that the terminal can't be engaged again while
+// disengageFinish still works with it.
+func (t *tScreen) disengageStart() (finish bool, resetPointerShape bool) {
 	if !t.running {
-		return false
+		return false, false
 	}
 
 	t.running = false
+	// SetPointerShape sends the shape only while the screen is running, so the
+	// terminal shows the shape that is requested now.  This has to be decided
+	// while the lock is held, because the requested shape can change before
+	// disengageFinish runs.
+	resetPointerShape = t.pointerShape != ""
 	if t.inlineResize {
 		t.Print(vt.PmResizeReports.Disable())
 	} else {
 		t.tty.NotifyResize(nil)
 	}
-	stopQ := t.stopQ
-	close(stopQ)
-	_ = t.tty.Drain()
-	return true
+	close(t.stopQ)
+	return true, resetPointerShape
 }
 
 // disengageFinish completes a disengage operation after disengageStart has
 // released the running loops.
-func (t *tScreen) disengageFinish() {
-	// wait for everything to shut down
+func (t *tScreen) disengageFinish(resetPointerShape bool) {
+	// wait for the main loop to shut down
 	t.wg.Wait()
 
 	// shutdown the screen and disable special modes (e.g. mouse and bracketed paste)
@@ -1884,6 +1969,10 @@ func (t *tScreen) disengageFinish() {
 		t.Print(vt.PmWin32Input.Disable())
 	}
 
+	if resetPointerShape {
+		t.sendPointerShape("")
+	}
+
 	// t.Print(t.disableCsiU)
 	if t.useAltScreen() {
 		t.Print(t.restoreTitle)
@@ -1894,7 +1983,37 @@ func (t *tScreen) disengageFinish() {
 	t.enablePasting(false)
 	t.disableFocusReporting()
 
+	t.awaitTerminal()
+	close(t.readStopQ)
+	_ = t.tty.Drain()
+	<-t.inputDoneQ
+
 	_ = t.tty.Stop()
+}
+
+// awaitTerminal waits until the terminal has answered a primary device
+// attributes query; meanwhile, inputLoop discards what the terminal sends.
+// Terminals answer in order, so this discards the reports that the terminal
+// sent before it acted on our requests to stop sending them, which would
+// otherwise reach the program that gets the terminal next. For example, in
+// win32-input-mode the terminal reports the release of the key that made the
+// application exit, often before our request to leave that mode reaches it.
+func (t *tScreen) awaitTerminal() {
+	if !t.answersPrimaryDA {
+		return
+	}
+	select {
+	case <-t.inputDoneQ:
+		// inputLoop stopped after a failed Read, so nothing would read the
+		// answer, and it would reach the next program.
+		return
+	default:
+	}
+	t.Print(requestPrimaryDA)
+	select {
+	case <-t.inputDoneQ:
+	case <-time.After(time.Second):
+	}
 }
 
 // Beep emits a beep to the terminal.
@@ -1982,6 +2101,37 @@ func (t *tScreen) ShowNotification(title string, body string) {
 		t.Printf(t.notifyDesktop, stripOSCControlsIfNeeded(title), stripOSCControlsIfNeeded(body))
 	}
 	t.Unlock()
+}
+
+func (t *tScreen) SetPointerShape(shape string) {
+	t.Lock()
+	defer t.Unlock()
+	if t.fini {
+		return
+	}
+	shape = stripOSCControlsIfNeeded(shape)
+	if shape == t.pointerShape {
+		return
+	}
+	t.pointerShape = shape
+	if t.running {
+		t.sendPointerShape(shape)
+	}
+}
+
+// sendPointerShape emits the shape, or the default shape if it is empty.
+// Kitty and xterm also restore the default pointer for an empty name, but
+// not every terminal documents that.  The name "default" works in the
+// terminals that use CSS names, and xterm falls back to its default pointer
+// for names that it doesn't know.
+func (t *tScreen) sendPointerShape(shape string) {
+	if t.setPointerShape == "" {
+		return
+	}
+	if shape == "" {
+		shape = "default"
+	}
+	t.Printf(t.setPointerShape, shape)
 }
 
 func (t *tScreen) Terminal() (string, string) {
