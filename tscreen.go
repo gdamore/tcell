@@ -1789,7 +1789,13 @@ func (t *tScreen) engageLocked() error {
 	t.running = true
 	ws, err := t.tty.WindowSize()
 	if err == nil && ws.Width != 0 && ws.Height != 0 {
+		// Keep the remembered size in step with the buffer: the terminal may
+		// come back at a different size than the one we suspended at, and a
+		// stale size here makes the next resize to the old dimensions look
+		// like a no-op. See #1220.
 		t.cells.Resize(ws.Width, ws.Height)
+		t.w = ws.Width
+		t.h = ws.Height
 	}
 	t.enableMouse(t.mouseFlags)
 	t.enablePasting(t.pasteEnabled)
