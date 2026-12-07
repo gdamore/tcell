@@ -20,6 +20,7 @@ package tcell
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -627,6 +628,7 @@ func TestSpecialKeys(t *testing.T) {
 		{"Esc", []byte{'\x1b'}, KeyEscape, ModNone, ""},
 		{"Esc-Esc", []byte{'\x1b', '\x1b'}, KeyEscape, ModAlt, ""},
 		{"Esc-Y", []byte{'\x1b', 'Y'}, KeyRune, ModAlt, "Y"},
+		{"Esc-N", []byte{'\x1b', 'N'}, KeyRune, ModAlt, "N"},
 		{"Esc-Ctrl-B", []byte{'\x1b', '\x02'}, KeyRune, ModAlt | ModCtrl, "b"},
 		{"Esc-[", []byte{'\x1b', '['}, KeyRune, ModAlt, "["},
 		{"Tab", []byte{'\t'}, KeyTab, ModNone, ""},
@@ -862,7 +864,7 @@ func TestIgnoredSequences(t *testing.T) {
 		{"DCS", "\x1bPjunk\x1b\\"},
 		{"DCS8", "\x90junk\x1b\\"},
 		{"DCS-Bell", "\x1bPjunk\x07"},
-		{"SS2", "\x1bN1"},
+		// 7-bit ESC N is Alt+N from legacy Alt encoding, so only 8-bit SS2 is ignored.
 		{"SS28", "\x8e1"},
 		{"BadCSI", "\x1b[\x07"},
 		{"BadUTF8", "\xe0\xff"},
@@ -1534,6 +1536,30 @@ func TestEscDuringSs3ResetsParser(t *testing.T) {
 	}
 	if got.Key() != KeyDown {
 		t.Errorf("expected KeyDown, got key=%v str=%q mod=%v", got.Key(), got.Str(), got.Modifiers())
+	}
+}
+
+// TestLegacyAltNKeepsNextKey verifies that ESC N, which legacy Alt
+// encoding sends for Alt+N, is reported at once and does not swallow the
+// key typed after it as an SS2 sequence would.
+func TestLegacyAltNKeepsNextKey(t *testing.T) {
+	evch := make(chan Event, 10)
+	ip := newInputParser(evch)
+
+	ip.ScanUTF8([]byte("\x1bNx"))
+
+	var keys []string
+	for len(evch) > 0 {
+		if kev, ok := (<-evch).(*EventKey); ok {
+			keys = append(keys, fmt.Sprintf("%v:%s:%v", kev.Key(), kev.Str(), kev.Modifiers()))
+		}
+	}
+	want := []string{
+		fmt.Sprintf("%v:N:%v", KeyRune, ModAlt),
+		fmt.Sprintf("%v:x:%v", KeyRune, ModNone),
+	}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("keys = %q, want %q", keys, want)
 	}
 }
 

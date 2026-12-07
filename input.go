@@ -605,6 +605,7 @@ func (ip *inputParser) scan() {
 		ip.buf = ip.buf[1:]
 		ip.escChar = 0
 		ip.keyTime = time.Now()
+		c1 := false
 		if r >= 0xA0 {
 			// 8-bit extended Unicode we just treat as such - this will swallow anything else queued up
 			ip.state = istInit
@@ -614,6 +615,7 @@ func (ip *inputParser) scan() {
 		} else if r >= 0x80 {
 			// ISO 2022 control chars
 			ip.state = istEsc
+			c1 = true
 			r -= 0x40
 			// we fall through so it will be treated as the 7-bit equivalent
 		}
@@ -654,6 +656,15 @@ func (ip *inputParser) scan() {
 				ip.discardString = false
 				ip.escChar = byte(r)
 			case 'N':
+				if !c1 {
+					// Terminals send no SS2 as input, but legacy Alt encoding sends
+					// Alt+N (Alt+Shift+n) as ESC N, so report it now instead of
+					// letting SS2 swallow the next key.
+					ip.state = istInit
+					physical, _ := keyFromRune(r)
+					ip.postKeyEx(KeyRune, string(r), ModAlt, true, physical, 1)
+					break
+				}
 				ip.state = istSs2 // no known uses
 				ip.strBuf = nil
 				ip.escChar = byte(r)
