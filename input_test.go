@@ -1561,6 +1561,14 @@ func TestLegacyAltNKeepsNextKey(t *testing.T) {
 	if !slices.Equal(keys, want) {
 		t.Fatalf("keys = %q, want %q", keys, want)
 	}
+
+	// Other keyboard protocols keep ESC N as SS2.
+	ip = newInputParser(evch)
+	ip.SetKeyboardProtocol(KittyKeyboard)
+	ip.ScanUTF8([]byte("\x1bNx"))
+	if len(evch) != 0 {
+		t.Fatalf("kitty protocol: ESC N x posted %d events, want none", len(evch))
+	}
 }
 
 // A lone ESC O / ESC P becomes Alt+O / Alt+P once the sequence deadline

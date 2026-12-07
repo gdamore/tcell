@@ -656,10 +656,9 @@ func (ip *inputParser) scan() {
 				ip.discardString = false
 				ip.escChar = byte(r)
 			case 'N':
-				if !c1 {
-					// Terminals send no SS2 as input, but legacy Alt encoding sends
-					// Alt+N (Alt+Shift+n) as ESC N, so report it now instead of
-					// letting SS2 swallow the next key.
+				if !c1 && ip.legacy {
+					// Legacy Alt encoding sends Alt+N (Alt+Shift+n) as ESC N, so
+					// report it now instead of letting SS2 swallow the next key.
 					ip.state = istInit
 					physical, _ := keyFromRune(r)
 					ip.postKeyEx(KeyRune, string(r), ModAlt, true, physical, 1)
