@@ -1563,6 +1563,29 @@ func TestLegacyAltNKeepsNextKey(t *testing.T) {
 	}
 }
 
+// A lone ESC O / ESC P becomes Alt+O / Alt+P once the sequence deadline
+// passes; ESC O followed by a key byte stays an SS3 key.
+func TestLegacyAltOPAfterTimeout(t *testing.T) {
+	for _, c := range []byte{'O', 'P'} {
+		evch := make(chan Event, 10)
+		ip := newInputParser(evch)
+		ip.ScanUTF8([]byte{'\x1b', c})
+		ip.keyTime = time.Now().Add(-escapeSequenceTimeout * 2)
+		ip.Scan()
+		kev, ok := (<-evch).(*EventKey)
+		if !ok || kev.Key() != KeyRune || kev.Str() != string(c) || kev.Modifiers() != ModAlt {
+			t.Fatalf("ESC %c after timeout = %v, want Alt+%c", c, kev, c)
+		}
+	}
+
+	evch := make(chan Event, 10)
+	ip := newInputParser(evch)
+	ip.ScanUTF8([]byte("\x1bOA"))
+	if kev, ok := (<-evch).(*EventKey); !ok || kev.Key() != KeyUp {
+		t.Fatalf("ESC O A = %v, want %v", kev, KeyUp)
+	}
+}
+
 // firstMouse drains the next EventMouse off the channel.
 func firstMouse(ch <-chan Event) *EventMouse {
 	for {
