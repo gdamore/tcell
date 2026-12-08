@@ -178,6 +178,7 @@ func (t *altScrollTty) Output() string {
 }
 
 func TestOptAltScroll(t *testing.T) {
+	t.Setenv("TCELL_NEGOTIATE", "")
 	t.Setenv("TCELL_ALTSCREEN", "")
 	t.Setenv("TERM_PROGRAM", "")
 
