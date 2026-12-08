@@ -1701,7 +1701,7 @@ func (t *tScreen) Resume() error {
 	if t.fini {
 		return nil
 	}
-	return t.engageLocked(true)
+	return t.engageLocked()
 }
 
 func (t *tScreen) Tty() (Tty, bool) {
@@ -1793,11 +1793,11 @@ func (t *tScreen) engage() error {
 	defer t.engageLock.Unlock()
 	t.Lock()
 	defer t.Unlock()
-	return t.engageLocked(false)
+	return t.engageLocked()
 }
 
 // engageLocked is engage's implementation when t's lock is already held.
-func (t *tScreen) engageLocked(resuming bool) error {
+func (t *tScreen) engageLocked() error {
 	if t.tty == nil {
 		return ErrNoScreen
 	}
@@ -1862,8 +1862,8 @@ func (t *tScreen) engageLocked(resuming bool) error {
 		// positions without a setup command, but we don't support them.)
 		t.Print(enterCA)
 		t.Print(t.saveTitle)
-		// Another application may have changed the mode while suspended.
-		if t.altScroll.Changeable() && t.initialAltScroll.Changeable() && (resuming || t.altScroll != t.initialAltScroll) {
+		// Apply the requested mode on every engage.
+		if t.altScroll.Changeable() && t.initialAltScroll.Changeable() {
 			if t.altScroll == vt.ModeOn {
 				t.Print(vt.PmAltScroll.Enable())
 			} else {
