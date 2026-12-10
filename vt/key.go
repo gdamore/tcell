@@ -414,7 +414,7 @@ func init() {
 		KeyComma:        ',',
 		KeyPeriod:       '.',
 		KeySlash:        '/',
-		KeyCapsLock:     57357,
+		KeyCapsLock:     57358,
 		KeyPrtScr:       57361,
 		KeyScrLock:      57359,
 		KeyPause:        57362,
