@@ -237,6 +237,50 @@ func TestBaseKeys(t *testing.T) {
 	}
 }
 
+// TestKittyFunctionalBaseKeys checks the base codes of keys that the Kitty
+// keyboard protocol reports with private use code points, against the table
+// in the Kitty keyboard protocol specification.
+func TestKittyFunctionalBaseKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		key  vt.Key
+		base vt.BaseKey
+	}{
+		{"capsLock", vt.KeyCapsLock, 57358},
+		{"scrollLock", vt.KeyScrLock, 57359},
+		{"numLock", vt.KeyNumLock, 57360},
+		{"printScreen", vt.KeyPrtScr, 57361},
+		{"pause", vt.KeyPause, 57362},
+		{"menu", vt.KeyMenu, 57363},
+		{"f13", vt.KeyF13, 57376},
+		{"f24", vt.KeyF24, 57387},
+		{"pad0", vt.KeyPad0, 57399},
+		{"pad9", vt.KeyPad9, 57408},
+		{"padDec", vt.KeyPadDec, 57409},
+		{"padDiv", vt.KeyPadDiv, 57410},
+		{"padMul", vt.KeyPadMul, 57411},
+		{"padSub", vt.KeyPadSub, 57412},
+		{"padAdd", vt.KeyPadAdd, 57413},
+		{"padEnter", vt.KeyPadEnter, 57414},
+		{"padEqual", vt.KeyPadEqual, 57415},
+		{"padComma", vt.KeyPadComma, 57416},
+		{"leftShift", vt.KeyLShift, 57441},
+		{"leftCtrl", vt.KeyLCtrl, 57442},
+		{"leftAlt", vt.KeyLAlt, 57443},
+		{"leftMeta", vt.KeyLMeta, 57444},
+		{"rightShift", vt.KeyRShift, 57447},
+		{"rightCtrl", vt.KeyRCtrl, 57448},
+		{"rightAlt", vt.KeyRAlt, 57449},
+		{"rightMeta", vt.KeyRMeta, 57450},
+	}
+	for i := range cases {
+		t.Run(cases[i].name, func(t *testing.T) {
+			base := cases[i].key.KittyBase()
+			VerifyF(t, base == cases[i].base, "Base code %d did not match %d", base, cases[i].base)
+		})
+	}
+}
+
 // TestKeyRepeat tests simple key repeat
 func TestKeyRepeat(t *testing.T) {
 	term := vt.NewMockTerm()
