@@ -16,9 +16,11 @@ package tcell
 
 import (
 	"bytes"
+	"errors"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,6 +118,30 @@ func TestOptAltScreenDefault(t *testing.T) {
 	}
 	if !strings.Contains(out, exitCA) {
 		t.Fatalf("alternate screen exit escape was not emitted")
+	}
+}
+
+// TestInitShiftsInToG0 checks that Init shifts in to G0.
+// The terminal may have been left shifted out, say by cat of a binary file.
+// G1 is line drawing, so text would come out as box characters.
+func TestInitShiftsInToG0(t *testing.T) {
+	tty := &spyTty{MockTerm: vt.NewMockTerm()}
+	s, err := NewTerminfoScreenFromTty(tty)
+	if err != nil {
+		t.Fatalf("failed to get screen: %v", err)
+	}
+	if err := s.Init(); err != nil {
+		t.Fatalf("failed to initialize screen: %v", err)
+	}
+	s.Fini()
+
+	out := tty.Output()
+	g1 := strings.Index(out, "\x1b)0")
+	if g1 < 0 {
+		t.Fatalf("G1 was not designated as DEC line drawing")
+	}
+	if !strings.HasPrefix(out[g1:], "\x1b)0\x0f") {
+		t.Fatalf("Shift-In was not emitted after designating G1")
 	}
 }
 
@@ -607,6 +633,7 @@ func TestOptNegotiation(t *testing.T) {
 func TestSetSizeTakesScreenLock(t *testing.T) {
 	mt := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 2})
 	ts := &tScreen{tty: mt, w: 8, h: 2}
+	ts.cells.Resize(ts.w, ts.h)
 
 	done := make(chan struct{})
 	ts.Lock()
@@ -1727,6 +1754,58 @@ func TestShowNotificationStripsOSCControls(t *testing.T) {
 	}
 }
 
+func TestExtendedSequencesOnlyForModernTerminals(t *testing.T) {
+	extendedSequences := []string{
+		"\x1b[22;2t",    // save title
+		"\x1b[23;2t",    // restore title
+		"\x1b]2;",       // set title
+		"\x1b[8;10;40t", // set window size
+		"\x1b]777;",     // desktop notification
+		"\x1b]12;",      // cursor color
+		"\x1b]8;",       // hyperlink
+	}
+
+	for _, tc := range []struct {
+		term   string
+		legacy bool
+	}{
+		{term: "xterm-256color", legacy: false},
+		{term: "vt100", legacy: true},
+		{term: "linux", legacy: true},
+		{term: "ansi", legacy: true},
+	} {
+		t.Run(tc.term, func(t *testing.T) {
+			t.Setenv("TERM_PROGRAM", "")
+			tty := &spyTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})}
+			scr, err := NewTerminfoScreenFromTty(tty, OptTerm(tc.term))
+			if err != nil {
+				t.Fatalf("failed to get screen: %v", err)
+			}
+			if err := scr.Init(); err != nil {
+				t.Fatalf("failed to initialize screen: %v", err)
+			}
+			scr.SetTitle("title")
+			scr.SetSize(40, 10)
+			scr.ShowNotification("title", "body")
+			scr.SetCursorStyle(CursorStyleSteadyBlock, ColorRed)
+			scr.ShowCursor(1, 1)
+			scr.PutStrStyled(0, 0, "link", StyleDefault.Url("https://example.com"))
+			scr.Show()
+			scr.Fini()
+
+			out := tty.Output()
+			for _, seq := range extendedSequences {
+				if tc.legacy && strings.Contains(out, seq) {
+					t.Errorf("legacy terminal got extended sequence %q", seq)
+				}
+				if !tc.legacy && !strings.Contains(out, seq) {
+					t.Errorf("modern terminal didn't get extended sequence %q", seq)
+				}
+			}
+		})
+	}
+}
+
 // A Show on a suspended screen must return without emitting anything: the
 // terminal has been handed back to the caller on disengage, and the released
 // cell buffer disagrees with the screen's remembered width and height, which
@@ -1767,6 +1846,248 @@ func TestShowWhileSuspendedEmitsNothing(t *testing.T) {
 		t.Fatalf("failed to resume screen: %v", err)
 	}
 	s.Fini()
+}
+
+// slowTty is a terminal that is slow to act on what the application writes,
+// like one at the other end of an ssh connection. The user releases the key
+// that made the application exit while the request to leave win32-input-mode
+// is still on its way, so the terminal reports the release in that mode.
+type slowTty struct {
+	vt.MockTerm
+	released bool
+	stopped  bool
+	unread   []byte
+}
+
+func (t *slowTty) Write(b []byte) (int, error) {
+	if !t.released && bytes.Contains(b, []byte(vt.PmWin32Input.Disable())) {
+		t.SendRaw([]byte("\x1b[81;16;113;0;32;1_")) // q released
+		t.released = true
+	}
+	return t.MockTerm.Write(b)
+}
+
+// Stop records what the application left unread, which would reach the
+// program that gets the terminal next.
+func (t *slowTty) Stop() error {
+	_ = t.Drain() // so that Read doesn't block when there is nothing to read
+	buf := make([]byte, 128)
+	n, _ := t.Read(buf)
+	t.unread = append(t.unread, buf[:n]...)
+	t.stopped = true
+	return t.MockTerm.Stop()
+}
+
+func TestDisengageReadsReportsSentBeforeTerminalLeftWin32InputMode(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("TCELL_KEYBOARD_PROTOCOL", "")
+	t.Setenv("TCELL_NEGOTIATE", "")
+
+	tests := []struct {
+		name      string
+		disengage func(Screen) error
+	}{
+		{"Fini", func(s Screen) error { s.Fini(); return nil }},
+		{"Suspend", func(s Screen) error { return s.Suspend() }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tty := &slowTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})}
+			s, err := NewTerminfoScreenFromTty(tty, OptKeyboardProtocol(Win32Keyboard))
+			if err != nil {
+				t.Fatalf("failed to get screen: %v", err)
+			}
+			if err := s.Init(); err != nil {
+				t.Fatalf("failed to initialize screen: %v", err)
+			}
+			defer s.Fini()
+
+			if err := tt.disengage(s); err != nil {
+				t.Fatalf("%s failed: %v", tt.name, err)
+			}
+
+			if !tty.released {
+				t.Fatalf("%s didn't ask the terminal to leave win32-input-mode", tt.name)
+			}
+			if !tty.stopped {
+				t.Fatalf("%s didn't stop the tty", tt.name)
+			}
+			if len(tty.unread) != 0 {
+				t.Fatalf("left %q unread", tty.unread)
+			}
+		})
+	}
+}
+
+func TestPrimaryDAScanner(t *testing.T) {
+	tests := []struct {
+		name   string
+		chunks []string
+		want   bool
+	}{
+		{"Reply", []string{"\x1b[?63;22c"}, true},
+		{"ReplyWithoutParameters", []string{"\x1b[?c"}, true},
+		{"ReplyAfterOtherInput", []string{"q\x1b[81;16;113;0;32;1_\x1b[?1;2c"}, true},
+		{"ReplySplitAcrossChunks", []string{"\x1b", "[", "?6", "3;", "22", "c"}, true},
+		{"EscapeRestartsReply", []string{"\x1b[?6\x1b[?63c"}, true},
+		{"C1Reply", []string{"\xc2\x9b?63;22c"}, true},
+		{"C1ReplySplitAcrossChunks", []string{"\xc2", "\x9b", "?6", "3;", "22", "c"}, true},
+		{"C1RestartsReply", []string{"\x1b[?6\xc2\x9b?63c"}, true},
+		{"EscapeRestartsC1Reply", []string{"\xc2\x9b?6\x1b[?63c"}, true},
+		{"Win32KeyReport", []string{"\x1b[67;46;99;1;0;1_"}, false},
+		{"PrivateModeReport", []string{"\x1b[?9001;2$y"}, false},
+		{"FinalByteWithoutPrefix", []string{"\x1b[63c", "?c"}, false},
+		{"C1FinalByteWithoutPrefix", []string{"\xc2\x9b63c", "?c"}, false},
+		{"Text", []string{"[?63c"}, false},
+		{"TextWithContinuationByte9B", []string{"Û?63c"}, false}, // Û is \xc3\x9b
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var s primaryDAScanner
+			got := false
+			for _, chunk := range tt.chunks {
+				got = s.scan([]byte(chunk)) || got
+			}
+			if got != tt.want {
+				t.Fatalf("scan(%q) = %v, want %v", tt.chunks, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDisengageDoesNotQueryTerminalThatWasNotQueriedAtStartup(t *testing.T) {
+	t.Setenv("TCELL_NEGOTIATE", "")
+
+	tty := &spyTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})}
+	s, err := NewTerminfoScreenFromTty(tty, OptNegotiation(false))
+	if err != nil {
+		t.Fatalf("failed to get screen: %v", err)
+	}
+	if err := s.Init(); err != nil {
+		t.Fatalf("failed to initialize screen: %v", err)
+	}
+	s.Fini()
+
+	if strings.Contains(tty.Output(), requestPrimaryDA) {
+		t.Fatalf("queried the terminal: %q", tty.Output())
+	}
+}
+
+// readFailingTty fails every Read once failReads is set, like a tty that can
+// still be written to after reading from it failed.
+type readFailingTty struct {
+	spyTty
+	failReads atomic.Bool
+}
+
+func (t *readFailingTty) Read(b []byte) (int, error) {
+	n, err := t.spyTty.Read(b)
+	if t.failReads.Load() {
+		return 0, errors.New("read failed")
+	}
+	return n, err
+}
+
+func TestDisengageDoesNotQueryTerminalAfterReadFailed(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("TCELL_NEGOTIATE", "")
+
+	tty := &readFailingTty{spyTty: spyTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})}}
+	s, err := NewTerminfoScreenFromTty(tty)
+	if err != nil {
+		t.Fatalf("failed to get screen: %v", err)
+	}
+	if err := s.Init(); err != nil {
+		t.Fatalf("failed to initialize screen: %v", err)
+	}
+	ts := s.(*baseScreen).screenImpl.(*tScreen)
+	if !ts.answersPrimaryDA {
+		t.Fatal("the terminal didn't answer the startup query")
+	}
+
+	tty.failReads.Store(true)
+	tty.SendRaw([]byte("x")) // so that the pending Read returns
+	select {
+	case <-ts.inputDoneQ:
+	case <-time.After(time.Second):
+		t.Fatal("inputLoop kept reading after Read failed")
+	}
+	start := len(tty.Output())
+	s.Fini()
+
+	if out := tty.Output()[start:]; strings.Contains(out, requestPrimaryDA) {
+		t.Fatalf("queried the terminal after Read failed: %q", out)
+	}
+}
+
+// pausingTty holds up the first Stop until release is closed, so that a test
+// can act while the screen is still disengaging.
+type pausingTty struct {
+	vt.MockTerm
+	stopping chan struct{} // closed when Stop is first called
+	release  chan struct{} // closed to let the first Stop finish
+	paused   bool
+}
+
+func (t *pausingTty) Stop() error {
+	if !t.paused {
+		t.paused = true
+		close(t.stopping)
+		<-t.release
+	}
+	return t.MockTerm.Stop()
+}
+
+func TestSuspendFinishesBeforeResumeOrFiniStarts(t *testing.T) {
+	tests := []struct {
+		name string
+		next func(Screen) error
+	}{
+		{"Resume", func(s Screen) error { return s.Resume() }},
+		{"Fini", func(s Screen) error { s.Fini(); return nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tty := &pausingTty{
+				MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}),
+				stopping: make(chan struct{}),
+				release:  make(chan struct{}),
+			}
+			s, err := NewTerminfoScreenFromTty(tty)
+			if err != nil {
+				t.Fatalf("failed to get screen: %v", err)
+			}
+			if err := s.Init(); err != nil {
+				t.Fatalf("failed to initialize screen: %v", err)
+			}
+			defer s.Fini()
+
+			suspended := make(chan struct{})
+			go func() {
+				_ = s.Suspend()
+				close(suspended)
+			}()
+			<-tty.stopping
+
+			nextDone := make(chan error, 1)
+			go func() { nextDone <- tt.next(s) }()
+			select {
+			case err := <-nextDone:
+				t.Errorf("%s returned (error %v) before Suspend finished", tt.name, err)
+				close(tty.release)
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+
+			close(tty.release)
+			<-suspended
+			if err := <-nextDone; err != nil {
+				t.Fatalf("%s failed: %v", tt.name, err)
+			}
+		})
+	}
 }
 
 func TestScreenFillArea(t *testing.T) {

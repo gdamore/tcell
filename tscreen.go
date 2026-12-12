@@ -186,7 +186,7 @@ const (
 	underColor        = "\x1b[58:5:%dm"
 	underRGB          = "\x1b[58:2::%d:%d:%dm"
 	underFg           = "\x1b[59m"
-	enableAltChars    = "\x1b(B\x1b)0"                // set G0 as US-ASCII, G1 as DEC line drawing
+	enableAltChars    = "\x1b(B\x1b)0\x0f"            // G0 ASCII, G1 line drawing; shift in to G0
 	startAltChars     = "\x0e"                        // aka Shift-Out
 	endAltChars       = "\x0f"                        // aka Shift-In
 	enterCA           = "\x1b[?1049h"                 // alternate screen
@@ -222,8 +222,6 @@ func NewTerminfoScreenFromTty(tty Tty, opts ...TerminfoScreenOption) (Screen, er
 		escapeTimeout:      platformEscapeTimeout(),
 	}
 
-	t.prepareCursorStyles()
-	t.prepareExtendedOSC()
 	t.buildAcsMap()
 	t.resizeQ = make(chan bool, 1)
 	t.fallback = make(map[rune]string)
@@ -267,8 +265,10 @@ type tScreen struct {
 	noColor            bool
 	legacy             bool
 	hasClipboard       bool // true if OSC 52 reported via DA1
+	answersPrimaryDA   bool // true if the terminal answered DA1 at startup
 	finiOnce           sync.Once
 	initFiniLock       sync.Mutex
+	engageLock         sync.Mutex // held while engaging or disengaging; take it before t's lock
 	enterUrl           string
 	exitUrl            string
 	setWinSize         string
@@ -277,7 +277,9 @@ type tScreen struct {
 	cursorColor        color.Color
 	cursorRGB          string
 	cursorFg           string
-	stopQ              chan struct{}
+	stopQ              chan struct{} // closed to stop mainLoop and the handling of input
+	readStopQ          chan struct{} // closed to stop inputLoop
+	inputDoneQ         chan struct{} // closed when inputLoop returns
 	eventQ             chan Event
 	initQ              chan Event
 	initted            bool
@@ -485,6 +487,8 @@ func (t *tScreen) Init() error {
 		// these terminals are "legacy" and not expected to support most OSC functions
 		t.legacy = true
 	}
+	t.prepareCursorStyles()
+	t.prepareExtendedOSC()
 
 	t.applyEnvironmentOverrides()
 
@@ -547,6 +551,7 @@ func (t *tScreen) processInitQ() {
 					t.setClipboard = setClipboard
 				}
 				t.hasClipboard = ev.Clipboard
+				t.answersPrimaryDA = true
 				t.initted = true
 				return
 			case *eventTermName:
@@ -1370,7 +1375,9 @@ func (t *tScreen) resize() {
 	if err != nil {
 		return
 	}
-	if ws.Width == t.w && ws.Height == t.h {
+	// Resume may have resized the cells while the TTY size was transient.
+	cw, ch := t.cells.Size()
+	if ws.Width == t.w && ws.Height == t.h && ws.Width == cw && ws.Height == ch {
 		return
 	}
 	t.cx = -1
@@ -1469,6 +1476,10 @@ func (t *tScreen) scanInput(buf *bytes.Buffer) {
 
 func (t *tScreen) mainLoop(stopQ chan struct{}) {
 	defer t.wg.Done()
+	// Report buttons that were down when the screen was last disengaged as
+	// released, before any new input. Doing this here keeps Resume from
+	// blocking on a full event queue.
+	t.input.ReleaseButtons()
 	buf := &bytes.Buffer{}
 	var ta <-chan time.Time
 	for {
@@ -1507,16 +1518,20 @@ func (t *tScreen) mainLoop(stopQ chan struct{}) {
 	}
 }
 
-func (t *tScreen) inputLoop(stopQ chan struct{}) {
-
-	defer t.wg.Done()
+// inputLoop reads from the terminal until readStopQ is closed. It passes what
+// it reads to the main loop until stopQ or quit is closed. After that it
+// discards it, and returns early once it has read an answer to a primary
+// device attributes query (see awaitTerminal).
+func (t *tScreen) inputLoop(stopQ, readStopQ, doneQ chan struct{}) {
+	defer close(doneQ)
+	var replies primaryDAScanner
 	for {
 		readDone := make(chan bool)
 		chunk := make([]byte, 128)
 		var n int
 		var e error
 		select {
-		case <-stopQ:
+		case <-readStopQ:
 			return
 		default:
 			go func() {
@@ -1524,7 +1539,7 @@ func (t *tScreen) inputLoop(stopQ chan struct{}) {
 				close(readDone)
 			}()
 			select {
-			case <-stopQ:
+			case <-readStopQ:
 				return
 			case <-readDone:
 			}
@@ -1543,14 +1558,60 @@ func (t *tScreen) inputLoop(stopQ chan struct{}) {
 			}
 			return
 		}
-		if n > 0 {
+		if n == 0 {
+			continue
+		}
+		// Check for stopQ first, so that what the terminal sends after we
+		// stopped handling input doesn't go to keyQ just because it has room.
+		select {
+		case <-stopQ:
+		case <-t.quit:
+		default:
 			select {
 			case t.keyQ <- chunk[:n]:
+				continue
+			case <-stopQ:
 			case <-t.quit:
-				return
+			}
+		}
+		if replies.scan(chunk[:n]) {
+			return
+		}
+	}
+}
+
+// primaryDAPrefixes are the ways in which an answer to a primary device
+// attributes query can start: CSI ?, where CSI is either ESC [ or the C1
+// control U+009B, encoded in UTF-8. Each of them starts with a different byte.
+var primaryDAPrefixes = [...]string{"\x1b[?", "\xc2\x9b?"}
+
+// primaryDAScanner finds an answer to a primary device attributes query,
+// CSI ? Ps ; ... c, in what the terminal sends, which may split it anywhere.
+type primaryDAScanner struct {
+	prefix  int // which of primaryDAPrefixes we are matching
+	matched int // how much of that prefix we have seen
+}
+
+func (s *primaryDAScanner) scan(input []byte) bool {
+	for _, b := range input {
+		prefix := primaryDAPrefixes[s.prefix]
+		switch {
+		case s.matched < len(prefix) && b == prefix[s.matched]:
+			s.matched++
+		case s.matched == len(prefix) && (b >= '0' && b <= '9' || b == ';'):
+		case s.matched == len(prefix) && b == 'c':
+			s.matched = 0
+			return true
+		default:
+			s.matched = 0
+			for i, p := range primaryDAPrefixes {
+				if b == p[0] {
+					s.prefix, s.matched = i, 1
+				}
 			}
 		}
 	}
+	return false
 }
 
 func (t *tScreen) Sync() {
@@ -1598,6 +1659,8 @@ func (t *tScreen) SetSize(w, h int) {
 func (t *tScreen) Resize(int, int, int, int) {}
 
 func (t *tScreen) Suspend() error {
+	t.engageLock.Lock()
+	defer t.engageLock.Unlock()
 	t.Lock()
 	if t.fini {
 		t.Unlock()
@@ -1612,6 +1675,8 @@ func (t *tScreen) Suspend() error {
 }
 
 func (t *tScreen) Resume() error {
+	t.engageLock.Lock()
+	defer t.engageLock.Unlock()
 	t.Lock()
 	defer t.Unlock()
 	if t.fini {
@@ -1705,6 +1770,8 @@ func useXTermKeyboardQuery(goos string) bool {
 // Think of this is as tcell "engaging" the clutch, as it's going to be driving the
 // terminal interface.
 func (t *tScreen) engage() error {
+	t.engageLock.Lock()
+	defer t.engageLock.Unlock()
 	t.Lock()
 	defer t.Unlock()
 	return t.engageLocked()
@@ -1723,9 +1790,13 @@ func (t *tScreen) engageLocked() error {
 	}
 
 	stopQ := make(chan struct{})
+	readStopQ := make(chan struct{})
+	inputDoneQ := make(chan struct{})
 	t.stopQ = stopQ
-	t.wg.Add(2)
-	go t.inputLoop(stopQ)
+	t.readStopQ = readStopQ
+	t.inputDoneQ = inputDoneQ
+	t.wg.Add(1)
+	go t.inputLoop(stopQ, readStopQ, inputDoneQ)
 	go t.mainLoop(stopQ)
 
 	if !t.initted {
@@ -1785,7 +1856,13 @@ func (t *tScreen) engageLocked() error {
 	t.running = true
 	ws, err := t.tty.WindowSize()
 	if err == nil && ws.Width != 0 && ws.Height != 0 {
+		// Keep the remembered size in step with the buffer: the terminal may
+		// come back at a different size than the one we suspended at, and a
+		// stale size here makes the next resize to the old dimensions look
+		// like a no-op. See #1220.
 		t.cells.Resize(ws.Width, ws.Height)
+		t.w = ws.Width
+		t.h = ws.Height
 	}
 	t.enableMouse(t.mouseFlags)
 	t.enablePasting(t.pasteEnabled)
@@ -1820,6 +1897,8 @@ func (t *tScreen) engageLocked() error {
 // can take over the terminal interface.  This restores the TTY mode that was
 // present when the application was first started.
 func (t *tScreen) disengage() {
+	t.engageLock.Lock()
+	defer t.engageLock.Unlock()
 	t.Lock()
 	finish := t.disengageStart()
 	t.Unlock()
@@ -1828,8 +1907,11 @@ func (t *tScreen) disengage() {
 	}
 }
 
-// disengageStart begins a disengage operation while t's lock is already held.
-// It returns true when disengageFinish must be called after releasing the lock.
+// disengageStart begins a disengage operation while t's lock and engageLock
+// are held. It returns true when disengageFinish must be called after
+// releasing t's lock. engageLock must stay held until disengageFinish
+// returns, so that the terminal can't be engaged again while
+// disengageFinish still works with it.
 func (t *tScreen) disengageStart() bool {
 	if !t.running {
 		return false
@@ -1841,16 +1923,14 @@ func (t *tScreen) disengageStart() bool {
 	} else {
 		t.tty.NotifyResize(nil)
 	}
-	stopQ := t.stopQ
-	close(stopQ)
-	_ = t.tty.Drain()
+	close(t.stopQ)
 	return true
 }
 
 // disengageFinish completes a disengage operation after disengageStart has
 // released the running loops.
 func (t *tScreen) disengageFinish() {
-	// wait for everything to shut down
+	// wait for the main loop to shut down
 	t.wg.Wait()
 
 	// shutdown the screen and disable special modes (e.g. mouse and bracketed paste)
@@ -1890,7 +1970,37 @@ func (t *tScreen) disengageFinish() {
 	t.enablePasting(false)
 	t.disableFocusReporting()
 
+	t.awaitTerminal()
+	close(t.readStopQ)
+	_ = t.tty.Drain()
+	<-t.inputDoneQ
+
 	_ = t.tty.Stop()
+}
+
+// awaitTerminal waits until the terminal has answered a primary device
+// attributes query; meanwhile, inputLoop discards what the terminal sends.
+// Terminals answer in order, so this discards the reports that the terminal
+// sent before it acted on our requests to stop sending them, which would
+// otherwise reach the program that gets the terminal next. For example, in
+// win32-input-mode the terminal reports the release of the key that made the
+// application exit, often before our request to leave that mode reaches it.
+func (t *tScreen) awaitTerminal() {
+	if !t.answersPrimaryDA {
+		return
+	}
+	select {
+	case <-t.inputDoneQ:
+		// inputLoop stopped after a failed Read, so nothing would read the
+		// answer, and it would reach the next program.
+		return
+	default:
+	}
+	t.Print(requestPrimaryDA)
+	select {
+	case <-t.inputDoneQ:
+	case <-time.After(time.Second):
+	}
 }
 
 // Beep emits a beep to the terminal.

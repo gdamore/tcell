@@ -20,6 +20,7 @@ package tcell
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -627,6 +628,7 @@ func TestSpecialKeys(t *testing.T) {
 		{"Esc", []byte{'\x1b'}, KeyEscape, ModNone, ""},
 		{"Esc-Esc", []byte{'\x1b', '\x1b'}, KeyEscape, ModAlt, ""},
 		{"Esc-Y", []byte{'\x1b', 'Y'}, KeyRune, ModAlt, "Y"},
+		{"Esc-N", []byte{'\x1b', 'N'}, KeyRune, ModAlt, "N"},
 		{"Esc-Ctrl-B", []byte{'\x1b', '\x02'}, KeyRune, ModAlt | ModCtrl, "b"},
 		{"Esc-[", []byte{'\x1b', '['}, KeyRune, ModAlt, "["},
 		{"Tab", []byte{'\t'}, KeyTab, ModNone, ""},
@@ -862,7 +864,7 @@ func TestIgnoredSequences(t *testing.T) {
 		{"DCS", "\x1bPjunk\x1b\\"},
 		{"DCS8", "\x90junk\x1b\\"},
 		{"DCS-Bell", "\x1bPjunk\x07"},
-		{"SS2", "\x1bN1"},
+		// 7-bit ESC N is Alt+N from legacy Alt encoding, so only 8-bit SS2 is ignored.
 		{"SS28", "\x8e1"},
 		{"BadCSI", "\x1b[\x07"},
 		{"BadUTF8", "\xe0\xff"},
@@ -1537,6 +1539,61 @@ func TestEscDuringSs3ResetsParser(t *testing.T) {
 	}
 }
 
+// TestLegacyAltNKeepsNextKey verifies that ESC N, which legacy Alt
+// encoding sends for Alt+N, is reported at once and does not swallow the
+// key typed after it as an SS2 sequence would.
+func TestLegacyAltNKeepsNextKey(t *testing.T) {
+	evch := make(chan Event, 10)
+	ip := newInputParser(evch)
+
+	ip.ScanUTF8([]byte("\x1bNx"))
+
+	var keys []string
+	for len(evch) > 0 {
+		if kev, ok := (<-evch).(*EventKey); ok {
+			keys = append(keys, fmt.Sprintf("%v:%s:%v", kev.Key(), kev.Str(), kev.Modifiers()))
+		}
+	}
+	want := []string{
+		fmt.Sprintf("%v:N:%v", KeyRune, ModAlt),
+		fmt.Sprintf("%v:x:%v", KeyRune, ModNone),
+	}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("keys = %q, want %q", keys, want)
+	}
+
+	// Other keyboard protocols keep ESC N as SS2.
+	ip = newInputParser(evch)
+	ip.SetKeyboardProtocol(KittyKeyboard)
+	ip.ScanUTF8([]byte("\x1bNx"))
+	if len(evch) != 0 {
+		t.Fatalf("kitty protocol: ESC N x posted %d events, want none", len(evch))
+	}
+}
+
+// A lone ESC O / ESC P becomes Alt+O / Alt+P once the sequence deadline
+// passes; ESC O followed by a key byte stays an SS3 key.
+func TestLegacyAltOPAfterTimeout(t *testing.T) {
+	for _, c := range []byte{'O', 'P'} {
+		evch := make(chan Event, 10)
+		ip := newInputParser(evch)
+		ip.ScanUTF8([]byte{'\x1b', c})
+		ip.keyTime = time.Now().Add(-escapeSequenceTimeout * 2)
+		ip.Scan()
+		kev, ok := (<-evch).(*EventKey)
+		if !ok || kev.Key() != KeyRune || kev.Str() != string(c) || kev.Modifiers() != ModAlt {
+			t.Fatalf("ESC %c after timeout = %v, want Alt+%c", c, kev, c)
+		}
+	}
+
+	evch := make(chan Event, 10)
+	ip := newInputParser(evch)
+	ip.ScanUTF8([]byte("\x1bOA"))
+	if kev, ok := (<-evch).(*EventKey); !ok || kev.Key() != KeyUp {
+		t.Fatalf("ESC O A = %v, want %v", kev, KeyUp)
+	}
+}
+
 // firstMouse drains the next EventMouse off the channel.
 func firstMouse(ch <-chan Event) *EventMouse {
 	for {
@@ -1605,6 +1662,58 @@ func TestInputMouseSgrPixelNoClip(t *testing.T) {
 	if x, y := me.Position(); x != 79 || y != 23 {
 		t.Errorf("expected re-clipped position (79,23), got (%d,%d)", x, y)
 	}
+}
+
+// TestInputReleaseButtonsFullQueue verifies that ReleaseButtons does not hold
+// the parser lock while it waits for room in the event queue. Resume
+// configures the parser while the main loop posts the release, and the
+// application cannot drain the queue until Resume returns.
+func TestInputReleaseButtonsFullQueue(t *testing.T) {
+	evch := make(chan Event, 1)
+	ip := newInputParser(evch)
+	ip.cols = 80
+	ip.rows = 24
+
+	// The press fills the queue, so the release has to wait for room.
+	ip.ScanUTF8([]byte("\x1b[<0;3;4M"))
+	released := make(chan struct{})
+	go func() {
+		ip.ReleaseButtons()
+		close(released)
+	}()
+
+	// ReleaseButtons clears the buttons under the lock before it posts the
+	// release. Once they are clear, the lock must be free, even though the
+	// release is still waiting for room in the queue.
+	deadline := time.Now().Add(time.Second)
+	for {
+		if ip.l.TryLock() {
+			cleared := ip.btnsDown == ButtonNone
+			ip.l.Unlock()
+			if cleared {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("parser stayed locked while the release waited for the queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if me := firstMouse(evch); me == nil || me.Buttons() != Button1 {
+		t.Fatalf("expected the press, got %v", me)
+	}
+	me := firstMouse(evch)
+	if me == nil {
+		t.Fatal("expected the release")
+	}
+	if me.Buttons() != ButtonNone {
+		t.Errorf("expected no buttons, got %x", me.Buttons())
+	}
+	if x, y := me.Position(); x != 2 || y != 3 {
+		t.Errorf("expected position (2,3), got (%d,%d)", x, y)
+	}
+	<-released
 }
 
 // TestInputInBandResizePixels tests that an in-band resize report carries the size in pixels.

@@ -119,6 +119,8 @@ type inputParser struct {
 	escChar          byte          // last byte for escape
 	escaped          bool          // true if next key should be modified by ESC
 	btnsDown         ButtonMask    // mouse buttons down (excludes wheel buttons)
+	mouseX           int           // position of the last mouse event
+	mouseY           int           // position of the last mouse event
 	state            inputState    // tracks processor state
 	strState         inputState    // saved str state (needed for ST)
 	l                sync.Mutex    // protects local state
@@ -603,6 +605,7 @@ func (ip *inputParser) scan() {
 		ip.buf = ip.buf[1:]
 		ip.escChar = 0
 		ip.keyTime = time.Now()
+		c1 := false
 		if r >= 0xA0 {
 			// 8-bit extended Unicode we just treat as such - this will swallow anything else queued up
 			ip.state = istInit
@@ -612,6 +615,7 @@ func (ip *inputParser) scan() {
 		} else if r >= 0x80 {
 			// ISO 2022 control chars
 			ip.state = istEsc
+			c1 = true
 			r -= 0x40
 			// we fall through so it will be treated as the 7-bit equivalent
 		}
@@ -652,6 +656,14 @@ func (ip *inputParser) scan() {
 				ip.discardString = false
 				ip.escChar = byte(r)
 			case 'N':
+				if !c1 && ip.legacy {
+					// Legacy Alt encoding sends Alt+N (Alt+Shift+n) as ESC N, so
+					// report it now instead of letting SS2 swallow the next key.
+					ip.state = istInit
+					physical, _ := keyFromRune(r)
+					ip.postKeyEx(KeyRune, string(r), ModAlt, true, physical, 1)
+					break
+				}
 				ip.state = istSs2 // no known uses
 				ip.strBuf = nil
 				ip.escChar = byte(r)
@@ -1133,7 +1145,35 @@ func (ip *inputParser) handleMouse(mode rune, params []int) {
 		mod |= ModCtrl
 	}
 
+	ip.mouseX, ip.mouseY = x, y
 	ip.post(NewEventMouse(x, y, button, mod))
+}
+
+// ReleaseButtons reports the mouse buttons that are still down as released,
+// at the position of the last mouse event. The terminal does not report mouse
+// events while the screen is disengaged, so a button released in that time
+// would otherwise stay down, and every later motion would be reported as a
+// drag.
+//
+// The release is posted after the lock is released. If the event queue is
+// full, this blocks only the caller, and Resume can still configure the
+// parser. To keep the release ahead of new input, the caller must be the
+// goroutine that scans the input.
+func (ip *inputParser) ReleaseButtons() {
+	var ev Event
+	ip.l.Lock()
+	if ip.btnsDown != ButtonNone {
+		ip.btnsDown = ButtonNone
+		ev = NewEventMouse(ip.mouseX, ip.mouseY, ButtonNone, ModNone)
+	}
+	nested := ip.nested
+	ip.l.Unlock()
+	if ev != nil {
+		ip.evch <- ev
+	}
+	if nested != nil {
+		nested.ReleaseButtons()
+	}
 }
 
 func (ip *inputParser) handleWinKey(P []int) {
