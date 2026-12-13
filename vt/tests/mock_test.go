@@ -677,6 +677,18 @@ func TestSgrMalformedParam(t *testing.T) {
 	CheckColors(t, term, 1, 0, color.Green, color.Black)
 }
 
+func TestSgrUnsupportedColor(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptColors(256))
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	for i, params := range []string{"38;2;59;100;200", "48;2;59;100;200", "58;2;59;100;200", "38;5;300"} {
+		WriteF(t, term, "\x1b[0;58;5;21;4m\x1b[%s;1mA", params)
+		VerifyF(t, term.GetCell(Coord{X: vt.Col(i)}).S.Uc() == color.XTerm21, "SGR %s reset underline color", params)
+		CheckAttrs(t, term, vt.Col(i), 0, vt.Underline|vt.Bold)
+	}
+}
+
 // TestSgrColor256 tests simple ECMA 48 ANSI color (256 possible color values.)
 func TestSgrColor256(t *testing.T) {
 	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptColors(256))
