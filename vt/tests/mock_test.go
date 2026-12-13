@@ -714,6 +714,10 @@ func TestSgrColor256(t *testing.T) {
 	// all the variations
 	WriteF(t, term, "\x1b[58;5;21;4mC")
 	VerifyF(t, term.GetCell(Coord{X: 6, Y: 0}).S.Uc() == color.XTerm21, "underline color is wrong")
+	WriteF(t, term, "\x1b[59mD")
+	VerifyF(t, term.GetCell(Coord{X: 7, Y: 0}).S.Uc() == vt.BaseStyle.Uc(), "underline color did not reset")
+	CheckColors(t, term, 7, 0, color.XTerm23, color.XTerm136)
+	CheckAttrs(t, term, 7, 0, vt.Dim|vt.Underline)
 
 	WriteF(t, term, "\x1b[H\x1b[39;49mA")
 	CheckColors(t, term, 0, 0, color.Silver, color.Black)

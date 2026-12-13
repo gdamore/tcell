@@ -886,6 +886,10 @@ func (em *emulator) processSgr(str string) {
 				words = rest
 				em.style = em.style.WithUc(c)
 			}
+		case 59:
+			if c, ok := em.pickColor(color.Reset, em.defaultStyle.Uc()); ok {
+				em.style = em.style.WithUc(c)
+			}
 		}
 	}
 }
