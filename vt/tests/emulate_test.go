@@ -2434,3 +2434,42 @@ func TestOSC52v1(t *testing.T) {
 	WriteF(t, term, "\033]52;x\033\\")
 	VerifyF(t, string(term.Backend().GetClipboard()) == "something", "")
 }
+
+// TestCursorMoveZeroParam pins the ECMA-48 rule that a zero or omitted
+// parameter means one for the cursor-movement commands (CUF, CUB, CNL, CPL).
+// Every case expects the same end position as the explicit "1" form, so a
+// change that treats zero as "do nothing" fails here.
+func TestCursorMoveZeroParam(t *testing.T) {
+	cases := []struct {
+		name  string
+		start vt.Coord
+		seq   string
+		want  vt.Coord
+	}{
+		{"CUF zero", vt.Coord{X: 3, Y: 2}, "\033[0C", vt.Coord{X: 4, Y: 2}},
+		{"CUF omitted", vt.Coord{X: 3, Y: 2}, "\033[C", vt.Coord{X: 4, Y: 2}},
+		{"CUF one", vt.Coord{X: 3, Y: 2}, "\033[1C", vt.Coord{X: 4, Y: 2}},
+		{"CUF two", vt.Coord{X: 3, Y: 2}, "\033[2C", vt.Coord{X: 5, Y: 2}},
+		{"CUB zero", vt.Coord{X: 3, Y: 2}, "\033[0D", vt.Coord{X: 2, Y: 2}},
+		{"CUB omitted", vt.Coord{X: 3, Y: 2}, "\033[D", vt.Coord{X: 2, Y: 2}},
+		{"CUB one", vt.Coord{X: 3, Y: 2}, "\033[1D", vt.Coord{X: 2, Y: 2}},
+		{"CUB two", vt.Coord{X: 3, Y: 2}, "\033[2D", vt.Coord{X: 1, Y: 2}},
+		{"CNL zero", vt.Coord{X: 3, Y: 2}, "\033[0E", vt.Coord{X: 0, Y: 3}},
+		{"CNL omitted", vt.Coord{X: 3, Y: 2}, "\033[E", vt.Coord{X: 0, Y: 3}},
+		{"CNL one", vt.Coord{X: 3, Y: 2}, "\033[1E", vt.Coord{X: 0, Y: 3}},
+		{"CPL zero", vt.Coord{X: 3, Y: 2}, "\033[0F", vt.Coord{X: 0, Y: 1}},
+		{"CPL omitted", vt.Coord{X: 3, Y: 2}, "\033[F", vt.Coord{X: 0, Y: 1}},
+		{"CPL one", vt.Coord{X: 3, Y: 2}, "\033[1F", vt.Coord{X: 0, Y: 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+			defer MustClose(t, term)
+			MustStart(t, term)
+			WriteF(t, term, "\033[%d;%dH", tc.start.Y+1, tc.start.X+1)
+			CheckPos(t, term, tc.start.X, tc.start.Y)
+			WriteF(t, term, "%s", tc.seq)
+			CheckPos(t, term, tc.want.X, tc.want.Y)
+		})
+	}
+}
