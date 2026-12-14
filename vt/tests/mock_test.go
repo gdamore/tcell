@@ -1633,3 +1633,84 @@ func TestScrollDown(t *testing.T) {
 	CheckContent(t, term, 0, 4, "B")
 	CheckPos(t, term, 2, 2)
 }
+
+// TestCSIOmittedLeadingParam verifies that CSI sequences whose first parameter
+// is omitted (starting with ';' or ':') are not misclassified as having a
+// private-parameter prefix, while actual private prefixes ('<', '=', '>', '?')
+// remain distinct from standard CSI commands.
+func TestCSIOmittedLeadingParam(t *testing.T) {
+	t.Run("CUP_and_HVP", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x1b[3;2H")
+		CheckPos(t, term, 1, 2)
+
+		WriteF(t, term, "\x1b[;5H")
+		CheckPos(t, term, 4, 0)
+
+		WriteF(t, term, "\x1b[3;2H")
+		WriteF(t, term, "\x1b[;3f")
+		CheckPos(t, term, 2, 0)
+
+		WriteF(t, term, "\x1b[3;5H")
+		WriteF(t, term, "\x1b[;H")
+		CheckPos(t, term, 0, 0)
+	})
+
+	t.Run("SGR", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 2}, vt.MockOptColors(256))
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x1b[1;34mA")
+		CheckAttrs(t, term, 0, 0, vt.Bold)
+		CheckColors(t, term, 0, 0, color.Navy, color.Black)
+
+		// Leading ';' defaults the first SGR parameter to 0 (reset), then applies 31 (red).
+		WriteF(t, term, "\x1b[;31mB")
+		CheckAttrs(t, term, 1, 0, vt.Plain)
+		CheckColors(t, term, 1, 0, color.Maroon, color.Black)
+
+		// Leading ':' must not drop the whole sequence as a private prefix.
+		WriteF(t, term, "\x1b[:1;32mC")
+		CheckColors(t, term, 2, 0, color.Green, color.Black)
+
+		// Private prefixes '<' and '=' must still be ignored rather than parsed as SGR.
+		WriteF(t, term, "\x1b[1;34m\x1b[<31m\x1b[=31mD")
+		CheckAttrs(t, term, 3, 0, vt.Bold)
+		CheckColors(t, term, 3, 0, color.Navy, color.Black)
+	})
+
+	t.Run("DECSTBM", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x1b[1;1H\x1b[0JA\r\nB\r\nC")
+		WriteF(t, term, "\x1b[;2r")
+		CheckPos(t, term, 0, 0)
+
+		WriteF(t, term, "\x1b[S")
+		CheckContent(t, term, 0, 0, "B")
+		CheckContent(t, term, 0, 1, "")
+		CheckContent(t, term, 0, 2, "C")
+	})
+
+	t.Run("DECSLRM", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x1b[?69h")
+		WriteF(t, term, "\x1b[2;6H")
+		WriteF(t, term, "\x1b[;4s")
+		CheckPos(t, term, 0, 0)
+
+		WriteF(t, term, "12345")
+		CheckContent(t, term, 3, 0, "4")
+		CheckContent(t, term, 4, 0, "")
+		CheckContent(t, term, 0, 1, "5")
+	})
+}
