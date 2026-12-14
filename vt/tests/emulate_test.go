@@ -1905,6 +1905,69 @@ func TestEDPendingWrap(t *testing.T) {
 	}
 }
 
+// TestRIPendingWrap tests that RI resets a pending wrap even when it
+// scrolls at the top margin instead of moving the cursor up.
+func TestRIPendingWrap(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	WriteF(t, term, "\033[1;1H")
+	WriteF(t, term, "\033[0J")
+	WriteF(t, term, "ABCDEFGH") // fill the line, wrap is now pending
+	WriteF(t, term, "\033M")    // RI at the top margin scrolls down
+	WriteF(t, term, "X")
+
+	CheckPos(t, term, 7, 0)
+	CheckContent(t, term, 7, 0, "X")
+	CheckContent(t, term, 0, 1, "A")
+}
+
+// TestMarginPendingWrap tests that DECSTBM and DECSLRM reset a pending
+// wrap when they home the cursor.
+func TestMarginPendingWrap(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seq  string
+	}{
+		{"DECSTBM", "\033[1;3r"},
+		{"DECSLRM", "\033[?69h\033[1;6s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+			defer MustClose(t, term)
+			MustStart(t, term)
+
+			WriteF(t, term, "\033[1;1H")
+			WriteF(t, term, "\033[0J")
+			WriteF(t, term, "ABCDEFGH")   // fill the line, wrap is now pending
+			WriteF(t, term, "%s", tc.seq) // set margins, cursor goes home
+			WriteF(t, term, "X")
+
+			CheckPos(t, term, 1, 0)
+			CheckContent(t, term, 0, 0, "X")
+			CheckContent(t, term, 0, 1, "")
+		})
+	}
+}
+
+// TestInvalidMarginPendingWrap tests that a margin sequence with
+// out-of-range values changes nothing, including the pending wrap.
+func TestInvalidMarginPendingWrap(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	WriteF(t, term, "\033[1;1H")
+	WriteF(t, term, "\033[0J")
+	WriteF(t, term, "ABCDEFGH") // fill the line, wrap is now pending
+	WriteF(t, term, "\033[2;2r") // top == bottom, ignored
+	WriteF(t, term, "X")
+
+	CheckPos(t, term, 1, 1)
+	CheckContent(t, term, 0, 1, "X")
+}
+
 // TestDCv1 tests a simple delete character.
 func TestDCv1(t *testing.T) {
 	term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 5})
