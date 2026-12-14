@@ -1491,7 +1491,7 @@ func (em *emulator) processCsi(final byte) {
 	// sometimes used to affect function.  (E.g. $ in some cases.)
 	cmd := ""
 	if em.inBuf.Len() > 0 {
-		if b := em.inBuf.Bytes()[0]; b > '9' && b <= '?' {
+		if b := em.inBuf.Bytes()[0]; b >= '<' && b <= '?' {
 			cmd += string(b)
 			em.inBuf.ReadByte()
 		}
