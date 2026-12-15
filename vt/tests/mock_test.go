@@ -788,6 +788,11 @@ func TestSgrColorRGB(t *testing.T) {
 	WriteF(t, term, "\x1b[m\x1b[H\x1b[48;2;4;5;6mA")
 	CheckColors(t, term, 0, 0, color.Silver, color.NewRGBColor(4, 5, 6))
 
+	// An out-of-range component must not reset the previous color or set attributes.
+	WriteF(t, term, "\x1b[38;2;256;0;3;1mB")
+	CheckColors(t, term, 1, 0, color.Silver, color.NewRGBColor(4, 5, 6))
+	CheckAttrs(t, term, 1, 0, vt.Bold)
+
 	// full colors
 	WriteF(t, term, "\x1b[m\x1b[H\x1b[38;2;99;88;77;48;2;4;5;6;58;2;99;98;91;1mA")
 	CheckColors(t, term, 0, 0, color.NewRGBColor(99, 88, 77), color.NewRGBColor(4, 5, 6))
