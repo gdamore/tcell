@@ -744,10 +744,10 @@ func (em *emulator) parseSgrColor(args []string, words []string) (color.Color, [
 			return color.None, words, errors.New("invalid color specification")
 		}
 		p, e := strconv.Atoi(args[1])
-		if e != nil || p < 0 || p >= em.be.Colors() {
+		if e != nil || p < 0 || p > 255 || p >= em.be.Colors() {
 			return color.None, words, errors.New("invalid color specification")
 		}
-		return color.IsValid | color.Color(p&0xff), words, nil
+		return color.IsValid | color.Color(p), words, nil
 	}
 
 	return color.None, words, errors.New("invalid color specification")
