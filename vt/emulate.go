@@ -790,14 +790,14 @@ func (em *emulator) processSgr(str string) {
 		word := words[0]
 		words = words[1:]
 
-		if word == "" {
-			word = "0"
-		}
 		args := []string(nil)
 		if strings.Contains(word, ":") {
 			args = strings.Split(word, ":")
 			word = args[0]
 			args = args[1:]
+		}
+		if word == "" {
+			word = "0"
 		}
 
 		v, err := strconv.Atoi(word)

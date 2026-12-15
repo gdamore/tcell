@@ -1673,8 +1673,9 @@ func TestCSIOmittedLeadingParam(t *testing.T) {
 		CheckAttrs(t, term, 1, 0, vt.Plain)
 		CheckColors(t, term, 1, 0, color.Maroon, color.Black)
 
-		// Leading ':' must not drop the whole sequence as a private prefix.
-		WriteF(t, term, "\x1b[:1;32mC")
+		// A missing SGR parameter before ':' also defaults to 0.
+		WriteF(t, term, "\x1b[1;34m\x1b[:1;32mC")
+		CheckAttrs(t, term, 2, 0, vt.Plain)
 		CheckColors(t, term, 2, 0, color.Green, color.Black)
 
 		// Private prefixes '<' and '=' must still be ignored rather than parsed as SGR.
