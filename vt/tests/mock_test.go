@@ -677,6 +677,32 @@ func TestSgrMalformedParam(t *testing.T) {
 	CheckColors(t, term, 1, 0, color.Green, color.Black)
 }
 
+func TestSgrRejectedColor(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 1}, vt.MockOptColors(256))
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	// An unsupported RGB color must not turn its components into SGR codes.
+	WriteF(t, term, "\x1b[1m\x1b[;38;2;1;2;3mA")
+	CheckAttrs(t, term, 0, 0, vt.Plain)
+	WriteF(t, term, "\x1b[1;48;2;255;0;0;32mB")
+	CheckAttrs(t, term, 1, 0, vt.Bold)
+	CheckColors(t, term, 1, 0, color.Green, color.Black)
+
+	// Skip a rejected palette index but process subsequent attributes.
+	WriteF(t, term, "\x1b[;58;5;256;3mC")
+	CheckAttrs(t, term, 2, 0, vt.Italic)
+	WriteF(t, term, "\x1b[;38:2::1:2:3;31mD")
+	CheckAttrs(t, term, 3, 0, vt.Plain)
+	CheckColors(t, term, 3, 0, color.Maroon, color.Black)
+
+	// Skip an unknown mode or a truncated RGB specification.
+	WriteF(t, term, "\x1b[;38;3;1mE")
+	CheckAttrs(t, term, 4, 0, vt.Bold)
+	WriteF(t, term, "\x1b[;48;2;1mF")
+	CheckAttrs(t, term, 5, 0, vt.Plain)
+}
+
 // TestSgrColor256 tests simple ECMA 48 ANSI color (256 possible color values.)
 func TestSgrColor256(t *testing.T) {
 	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptColors(256))
