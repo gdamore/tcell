@@ -798,6 +798,12 @@ func TestSgrColorRGB(t *testing.T) {
 	CheckColors(t, term, 0, 0, color.NewRGBColor(99, 88, 77), color.NewRGBColor(4, 5, 6))
 	VerifyF(t, term.GetCell(Coord{X: 0, Y: 0}).S.Uc() == color.NewRGBColor(99, 98, 91), "underline color is wrong")
 	CheckAttrs(t, term, 0, 0, vt.Bold)
+
+	// Even on a truecolor terminal, palette indices end at 255.
+	WriteF(t, term, "\x1b[;38;5;256;48:5:257;58;5;255;58;5;256;1mB")
+	CheckColors(t, term, 1, 0, color.Silver, color.Black)
+	VerifyF(t, term.GetCell(Coord{X: 1, Y: 0}).S.Uc() == color.XTerm255, "underline color is wrong")
+	CheckAttrs(t, term, 1, 0, vt.Bold)
 }
 
 // TestSgrColorRGBColorSpace tests the ITU T.416 form of direct color, which has
