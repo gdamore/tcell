@@ -677,6 +677,18 @@ func TestSgrMalformedParam(t *testing.T) {
 	CheckColors(t, term, 1, 0, color.Green, color.Black)
 }
 
+func TestSgrUnsupportedColor(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptColors(256))
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	for i, params := range []string{"38;2;59;100;200", "48;2;59;100;200", "58;2;59;100;200", "38;5;300"} {
+		WriteF(t, term, "\x1b[0;58;5;21;4m\x1b[%s;1mA", params)
+		VerifyF(t, term.GetCell(Coord{X: vt.Col(i)}).S.Uc() == color.XTerm21, "SGR %s reset underline color", params)
+		CheckAttrs(t, term, vt.Col(i), 0, vt.Underline|vt.Bold)
+	}
+}
+
 // TestSgrColor256 tests simple ECMA 48 ANSI color (256 possible color values.)
 func TestSgrColor256(t *testing.T) {
 	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptColors(256))
@@ -714,6 +726,10 @@ func TestSgrColor256(t *testing.T) {
 	// all the variations
 	WriteF(t, term, "\x1b[58;5;21;4mC")
 	VerifyF(t, term.GetCell(Coord{X: 6, Y: 0}).S.Uc() == color.XTerm21, "underline color is wrong")
+	WriteF(t, term, "\x1b[59mD")
+	VerifyF(t, term.GetCell(Coord{X: 7, Y: 0}).S.Uc() == vt.BaseStyle.Uc(), "underline color did not reset")
+	CheckColors(t, term, 7, 0, color.XTerm23, color.XTerm136)
+	CheckAttrs(t, term, 7, 0, vt.Dim|vt.Underline)
 
 	WriteF(t, term, "\x1b[H\x1b[39;49mA")
 	CheckColors(t, term, 0, 0, color.Silver, color.Black)
