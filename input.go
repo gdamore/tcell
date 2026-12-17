@@ -62,7 +62,8 @@ const (
 
 // defaultControlStringLimit caps inbound OSC/XDA control-string payloads
 // before they can grow without bound while waiting for a string terminator.
-const defaultControlStringLimit = 64 * 1024
+// The emulator caps the strings it parses with the same value.
+const defaultControlStringLimit = vt.ControlStringLimit
 
 // Window operation (XTWINOPS) reports, by their first parameter.
 const (
