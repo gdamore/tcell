@@ -1216,6 +1216,37 @@ func TestAdvancedKittyKeyMetadata(t *testing.T) {
 	}
 }
 
+func TestAdvancedKittyHyperAndMetaKeys(t *testing.T) {
+	cases := []struct {
+		seq     string
+		wantKey Key
+		wantMod ModMask
+		pressed bool
+	}{
+		{"\x1b[57445;17u", KeyHyper, ModLHyper, true},   // LEFT_HYPER press
+		{"\x1b[57445;1:3u", KeyHyper, ModLHyper, false}, // LEFT_HYPER release
+		{"\x1b[57451;17u", KeyHyper, ModRHyper, true},   // RIGHT_HYPER press
+		{"\x1b[57446;33u", KeyMeta, ModLMeta, true},     // LEFT_META press
+		{"\x1b[57452;33u", KeyMeta, ModRMeta, true},     // RIGHT_META press
+	}
+	for _, tt := range cases {
+		evch := make(chan Event, 10)
+		ip := newInputParser(evch)
+		ip.advanced = true
+
+		ip.ScanUTF8([]byte(tt.seq))
+
+		got := nextKey(evch)
+		if got == nil {
+			t.Fatalf("%q: expected key event", tt.seq)
+		}
+		if got.Key() != tt.wantKey || got.Str() != "" || got.Modifiers()&tt.wantMod != tt.wantMod || got.Pressed() != tt.pressed {
+			t.Fatalf("%q: got key=%v str=%q mod=%v pressed=%v, want key=%v mod=%v pressed=%v",
+				tt.seq, got.Key(), got.Str(), got.Modifiers(), got.Pressed(), tt.wantKey, tt.wantMod, tt.pressed)
+		}
+	}
+}
+
 func TestAdvancedKittyParameterParseErrorKeepsSubparametersAligned(t *testing.T) {
 	evch := make(chan Event, 10)
 	ip := newInputParser(evch)
@@ -1474,6 +1505,10 @@ func TestAdvancedModifierHelpers(t *testing.T) {
 		57449: ModRAlt,
 		57444: ModLMeta,
 		57450: ModRMeta,
+		57445: ModLHyper,
+		57451: ModRHyper,
+		57446: ModLMeta,
+		57452: ModRMeta,
 	}
 	for code, want := range kittyCases {
 		if got := kittyModifierKey(code); got != want {

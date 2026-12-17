@@ -494,10 +494,14 @@ var csiUKeys = map[int]keyMap{
 	57442: {Key: KeyCtrl},  // LEFT_CONTROL
 	57443: {Key: KeyAlt},   // LEFT_ALT
 	57444: {Key: KeyMeta},  // LEFT_SUPER
+	57445: {Key: KeyHyper}, // LEFT_HYPER
+	57446: {Key: KeyMeta},  // LEFT_META (not separated from Super)
 	57447: {Key: KeyShift}, // RIGHT_SHIFT
 	57448: {Key: KeyCtrl},  // RIGHT_CONTROL
 	57449: {Key: KeyAlt},   // RIGHT_ALT
 	57450: {Key: KeyMeta},  // RIGHT_SUPER
+	57451: {Key: KeyHyper}, // RIGHT_HYPER
+	57452: {Key: KeyMeta},  // RIGHT_META (not separated from Super)
 
 	// TODO: Media keys
 }
@@ -1033,10 +1037,14 @@ func kittyModifierKey(code int) ModMask {
 		return ModLAlt
 	case 57449:
 		return ModRAlt
-	case 57444:
+	case 57444, 57446:
 		return ModLMeta
-	case 57450:
+	case 57450, 57452:
 		return ModRMeta
+	case 57445:
+		return ModLHyper
+	case 57451:
+		return ModRHyper
 	default:
 		return ModNone
 	}
