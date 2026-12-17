@@ -677,6 +677,32 @@ func TestSgrMalformedParam(t *testing.T) {
 	CheckColors(t, term, 1, 0, color.Green, color.Black)
 }
 
+func TestSgrRejectedColor(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 1}, vt.MockOptColors(256))
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	// An unsupported RGB color must not turn its components into SGR codes.
+	WriteF(t, term, "\x1b[1m\x1b[;38;2;1;2;3mA")
+	CheckAttrs(t, term, 0, 0, vt.Plain)
+	WriteF(t, term, "\x1b[1;48;2;255;0;0;32mB")
+	CheckAttrs(t, term, 1, 0, vt.Bold)
+	CheckColors(t, term, 1, 0, color.Green, color.Black)
+
+	// Skip a rejected palette index but process subsequent attributes.
+	WriteF(t, term, "\x1b[;58;5;256;3mC")
+	CheckAttrs(t, term, 2, 0, vt.Italic)
+	WriteF(t, term, "\x1b[;38:2::1:2:3;31mD")
+	CheckAttrs(t, term, 3, 0, vt.Plain)
+	CheckColors(t, term, 3, 0, color.Maroon, color.Black)
+
+	// Skip an unknown mode or a truncated RGB specification.
+	WriteF(t, term, "\x1b[;38;3;1mE")
+	CheckAttrs(t, term, 4, 0, vt.Bold)
+	WriteF(t, term, "\x1b[;48;2;1mF")
+	CheckAttrs(t, term, 5, 0, vt.Plain)
+}
+
 // TestSgrColor256 tests simple ECMA 48 ANSI color (256 possible color values.)
 func TestSgrColor256(t *testing.T) {
 	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptColors(256))
@@ -762,11 +788,22 @@ func TestSgrColorRGB(t *testing.T) {
 	WriteF(t, term, "\x1b[m\x1b[H\x1b[48;2;4;5;6mA")
 	CheckColors(t, term, 0, 0, color.Silver, color.NewRGBColor(4, 5, 6))
 
+	// An out-of-range component must not reset the previous color or set attributes.
+	WriteF(t, term, "\x1b[38;2;256;0;3;1mB")
+	CheckColors(t, term, 1, 0, color.Silver, color.NewRGBColor(4, 5, 6))
+	CheckAttrs(t, term, 1, 0, vt.Bold)
+
 	// full colors
 	WriteF(t, term, "\x1b[m\x1b[H\x1b[38;2;99;88;77;48;2;4;5;6;58;2;99;98;91;1mA")
 	CheckColors(t, term, 0, 0, color.NewRGBColor(99, 88, 77), color.NewRGBColor(4, 5, 6))
 	VerifyF(t, term.GetCell(Coord{X: 0, Y: 0}).S.Uc() == color.NewRGBColor(99, 98, 91), "underline color is wrong")
 	CheckAttrs(t, term, 0, 0, vt.Bold)
+
+	// Even on a truecolor terminal, palette indices end at 255.
+	WriteF(t, term, "\x1b[;38;5;256;48:5:257;58;5;255;58;5;256;1mB")
+	CheckColors(t, term, 1, 0, color.Silver, color.Black)
+	VerifyF(t, term.GetCell(Coord{X: 1, Y: 0}).S.Uc() == color.XTerm255, "underline color is wrong")
+	CheckAttrs(t, term, 1, 0, vt.Bold)
 }
 
 // TestSgrColorRGBColorSpace tests the ITU T.416 form of direct color, which has
@@ -1632,4 +1669,86 @@ func TestScrollDown(t *testing.T) {
 	CheckContent(t, term, 0, 3, "A")
 	CheckContent(t, term, 0, 4, "B")
 	CheckPos(t, term, 2, 2)
+}
+
+// TestCSIOmittedLeadingParam verifies that CSI sequences whose first parameter
+// is omitted (starting with ';' or ':') are not misclassified as having a
+// private-parameter prefix, while actual private prefixes ('<', '=', '>', '?')
+// remain distinct from standard CSI commands.
+func TestCSIOmittedLeadingParam(t *testing.T) {
+	t.Run("CUP_and_HVP", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x1b[3;2H")
+		CheckPos(t, term, 1, 2)
+
+		WriteF(t, term, "\x1b[;5H")
+		CheckPos(t, term, 4, 0)
+
+		WriteF(t, term, "\x1b[3;2H")
+		WriteF(t, term, "\x1b[;3f")
+		CheckPos(t, term, 2, 0)
+
+		WriteF(t, term, "\x1b[3;5H")
+		WriteF(t, term, "\x1b[;H")
+		CheckPos(t, term, 0, 0)
+	})
+
+	t.Run("SGR", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 2}, vt.MockOptColors(256))
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x1b[1;34mA")
+		CheckAttrs(t, term, 0, 0, vt.Bold)
+		CheckColors(t, term, 0, 0, color.Navy, color.Black)
+
+		// Leading ';' defaults the first SGR parameter to 0 (reset), then applies 31 (red).
+		WriteF(t, term, "\x1b[;31mB")
+		CheckAttrs(t, term, 1, 0, vt.Plain)
+		CheckColors(t, term, 1, 0, color.Maroon, color.Black)
+
+		// A missing SGR parameter before ':' also defaults to 0.
+		WriteF(t, term, "\x1b[1;34m\x1b[:1;32mC")
+		CheckAttrs(t, term, 2, 0, vt.Plain)
+		CheckColors(t, term, 2, 0, color.Green, color.Black)
+
+		// Private prefixes '<' and '=' must still be ignored rather than parsed as SGR.
+		WriteF(t, term, "\x1b[1;34m\x1b[<31m\x1b[=31mD")
+		CheckAttrs(t, term, 3, 0, vt.Bold)
+		CheckColors(t, term, 3, 0, color.Navy, color.Black)
+	})
+
+	t.Run("DECSTBM", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x1b[1;1H\x1b[0JA\r\nB\r\nC")
+		WriteF(t, term, "\x1b[;2r")
+		CheckPos(t, term, 0, 0)
+
+		WriteF(t, term, "\x1b[S")
+		CheckContent(t, term, 0, 0, "B")
+		CheckContent(t, term, 0, 1, "")
+		CheckContent(t, term, 0, 2, "C")
+	})
+
+	t.Run("DECSLRM", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x1b[?69h")
+		WriteF(t, term, "\x1b[2;6H")
+		WriteF(t, term, "\x1b[;4s")
+		CheckPos(t, term, 0, 0)
+
+		WriteF(t, term, "12345")
+		CheckContent(t, term, 3, 0, "4")
+		CheckContent(t, term, 4, 0, "")
+		CheckContent(t, term, 0, 1, "5")
+	})
 }
