@@ -472,6 +472,30 @@ func TestMouseButtonReleasedWhileSuspended(t *testing.T) {
 	}
 }
 
+// A press whose release was never reported must not stick to later motion
+// events once the terminal reports motion with no button held.
+func TestMouseMotionClearsStaleButtons(t *testing.T) {
+	term, s := NewMockScreen(t)
+	defer s.Fini()
+
+	s.EnableMouse(MouseMotionEvents)
+	time.Sleep(time.Millisecond * 10)
+
+	term.SendRaw([]byte("\x1b[<2;10;5M")) // right press, release lost
+	if me, ok := getMouseEvent(t, s); !ok {
+		return
+	} else if me.Buttons() != Button2 {
+		t.Errorf("wrong buttons on press: %x", me.Buttons())
+	}
+
+	term.SendRaw([]byte("\x1b[<35;20;8M")) // motion, no button held
+	if me, ok := getMouseEvent(t, s); !ok {
+		return
+	} else if me.Buttons() != ButtonNone {
+		t.Errorf("stale buttons on motion: %x", me.Buttons())
+	}
+}
+
 func TestFocusEvents(t *testing.T) {
 	term, s := NewMockScreen(t)
 	defer s.Fini()
