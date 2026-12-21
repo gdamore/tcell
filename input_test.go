@@ -1824,3 +1824,50 @@ func TestInputWindowSizeReportNested(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+func TestC1StringTerminator(t *testing.T) {
+	scan := func(t *testing.T, seq string, maxLen int) Event {
+		t.Helper()
+		evch := make(chan Event, 4)
+		ip := newInputParser(evch)
+		if maxLen > 0 {
+			ip.controlStringMax = maxLen
+		}
+		ip.ScanUTF8([]byte(seq))
+		select {
+		case ev := <-evch:
+			return ev
+		case <-time.After(100 * time.Millisecond):
+			t.Fatalf("timeout waiting for event from %q", seq)
+			return nil
+		}
+	}
+
+	// OSC 52 with 7-bit and 8-bit introducers, XDA, and over-limit recovery.
+	for _, seq := range []string{"\x1b]52;c;aGVsbG8=\x9c", "\x9d52;c;aGVsbG8=\x9c"} {
+		ev := scan(t, seq, 0)
+		cb, ok := ev.(*EventClipboard)
+		if !ok || string(cb.Data()) != "hello" {
+			t.Errorf("%q: got %T %v, want *EventClipboard(hello)", seq, ev, ev)
+		}
+	}
+
+	ev := scan(t, "\x1bP>|testterm(1.2.3)\x9c", 0)
+	if tn, ok := ev.(*eventTermName); !ok || tn.Name != "testterm" || tn.Version != "1.2.3" {
+		t.Errorf("XDA: got %T %+v, want testterm(1.2.3)", ev, ev)
+	}
+
+	ev = scan(t, "\x1b]123456\x9ca", 4)
+	if kev, ok := ev.(*EventKey); !ok || kev.Key() != KeyRune || kev.Str() != "a" {
+		t.Errorf("over-limit OSC: got %T %v, want key 'a'", ev, ev)
+	}
+
+	// Ignored control strings must return to istInit before the trailing DA1.
+	for _, seq := range []string{"\x1b^data\x9c", "\x1b_data\x9c", "\x1bXdata\x9c", "\x1bPdata\x9c", "\x1b]junk\x9c"} {
+		if ev := scan(t, seq+"\x1b[?6c", 0); ev != nil {
+			if _, ok := ev.(*eventPrimaryAttributes); !ok {
+				t.Errorf("%q: got %T before DA1", seq, ev)
+			}
+		}
+	}
+}
