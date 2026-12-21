@@ -614,7 +614,17 @@ func (ip *inputParser) scan() {
 			continue
 		} else if r >= 0x80 {
 			// ISO 2022 control chars
-			ip.state = istEsc
+			if r == 0x9c { // C1 ST (String Terminator), 8-bit form of ESC \
+				switch ip.state {
+				case istOsc, istXda, istPm, istApc, istSos, istDcs:
+					ip.strState = ip.state
+					ip.state = istSt
+				default:
+					ip.state = istEsc
+				}
+			} else {
+				ip.state = istEsc
+			}
 			c1 = true
 			r -= 0x40
 			// we fall through so it will be treated as the 7-bit equivalent
