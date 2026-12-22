@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -301,8 +302,8 @@ type tScreen struct {
 	notifyDesktop      string
 	termName           string
 	termVers           string
-	fgColor            color.Color
-	bgColor            color.Color
+	fgColor            atomic.Uint32
+	bgColor            atomic.Uint32
 	term               string // value from $TERM
 	altScreen          bool
 	inlineResize       bool
@@ -585,13 +586,6 @@ func (t *tScreen) processInitQ() {
 				t.haveKittyKbd = true
 			case *eventXTermKbdMode:
 				t.haveXTermKbd = true
-			case *eventTermColor:
-				switch ev.Code {
-				case 10:
-					t.fgColor = ev.Color
-				case 11:
-					t.bgColor = ev.Color
-				}
 			}
 		}
 	}
@@ -609,8 +603,18 @@ func (t *tScreen) filterEvents() chan Event {
 			case <-t.quit:
 				return
 			}
-			switch ev.(type) {
-			case *eventTermName, *eventPrimaryAttributes, *eventPrivateMode, *eventKittyKbdMode, *eventXTermKbdMode, *eventTermColor:
+			switch ev := ev.(type) {
+			case *eventTermColor:
+				// Store directly instead of via initQ so a burst of color
+				// replies cannot fill initQ and displace DA1. Keep the first
+				// reply per code so DefaultColors stays stable after Init.
+				switch ev.Code {
+				case 10:
+					t.fgColor.CompareAndSwap(0, uint32(ev.Color))
+				case 11:
+					t.bgColor.CompareAndSwap(0, uint32(ev.Color))
+				}
+			case *eventTermName, *eventPrimaryAttributes, *eventPrivateMode, *eventKittyKbdMode, *eventXTermKbdMode:
 				select {
 				case t.initQ <- ev:
 				default:
@@ -2112,9 +2116,7 @@ func (t *tScreen) Terminal() (string, string) {
 }
 
 func (t *tScreen) DefaultColors() (color.Color, color.Color) {
-	t.Lock()
-	defer t.Unlock()
-	return t.fgColor, t.bgColor
+	return color.Color(t.fgColor.Load()), color.Color(t.bgColor.Load())
 }
 
 func (t *tScreen) KeyboardProtocol() KeyProtocol {
