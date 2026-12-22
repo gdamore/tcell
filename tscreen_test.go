@@ -2338,17 +2338,21 @@ func TestTerminalColors(t *testing.T) {
 		}
 		defer s.Fini()
 
-		for len(s.EventQ()) > 0 {
-			<-s.EventQ()
-		}
 		mt.SendRaw([]byte("\x1b]11;rgb:1212/3434/5656\x1b\\a"))
-		select {
-		case ev := <-s.EventQ():
-			if kev, ok := ev.(*EventKey); !ok || kev.Key() != KeyRune || kev.Str() != "a" {
-				t.Fatalf("got %T %v, want key 'a'", ev, ev)
+		timeout := time.After(time.Second)
+		for {
+			select {
+			case ev := <-s.EventQ():
+				if _, ok := ev.(*EventResize); ok {
+					continue
+				}
+				if kev, ok := ev.(*EventKey); !ok || kev.Key() != KeyRune || kev.Str() != "a" {
+					t.Fatalf("got %T %v, want key 'a'", ev, ev)
+				}
+				return
+			case <-timeout:
+				t.Fatal("timeout waiting for key after late OSC 11 reply")
 			}
-		case <-time.After(time.Second):
-			t.Fatal("timeout waiting for key after late OSC 11 reply")
 		}
 	})
 }
