@@ -197,6 +197,8 @@ const (
 	requestPixelSize  = "\x1b[14t"                    // Text area in pixels, for when the tty does not know it
 	requestPrimaryDA  = "\x1b[c"                      // Request primary device attributes
 	requestExtAttr    = "\x1b[>q"                     // Request extended attribute (emulator name and version)
+	queryFgColor      = "\x1b]10;?\x1b\\"             // Query default foreground color (OSC 10)
+	queryBgColor      = "\x1b]11;?\x1b\\"             // Query default background color (OSC 11)
 	setClipboard      = "\x1b]52;c;%s\x1b\\"          // Clipboard content is base64
 	notifyDesktop9    = "\x1b]9;%[2]s\x1b\\"          // Args are title, body (but OSC 9 only has body)
 	notifyDesktop777  = "\x1b]777;notify;%s;%s\x1b\\" // Most commonly supported
@@ -299,6 +301,8 @@ type tScreen struct {
 	notifyDesktop      string
 	termName           string
 	termVers           string
+	fgColor            color.Color
+	bgColor            color.Color
 	term               string // value from $TERM
 	altScreen          bool
 	inlineResize       bool
@@ -581,6 +585,13 @@ func (t *tScreen) processInitQ() {
 				t.haveKittyKbd = true
 			case *eventXTermKbdMode:
 				t.haveXTermKbd = true
+			case *eventTermColor:
+				switch ev.Code {
+				case 10:
+					t.fgColor = ev.Color
+				case 11:
+					t.bgColor = ev.Color
+				}
 			}
 		}
 	}
@@ -599,7 +610,7 @@ func (t *tScreen) filterEvents() chan Event {
 				return
 			}
 			switch ev.(type) {
-			case *eventTermName, *eventPrimaryAttributes, *eventPrivateMode, *eventKittyKbdMode, *eventXTermKbdMode:
+			case *eventTermName, *eventPrimaryAttributes, *eventPrivateMode, *eventKittyKbdMode, *eventXTermKbdMode, *eventTermColor:
 				select {
 				case t.initQ <- ev:
 				default:
@@ -1821,6 +1832,10 @@ func (t *tScreen) engageLocked() error {
 					t.Print(queryXTermKbd)
 				}
 			}
+			if !t.legacy {
+				t.Print(queryFgColor)
+				t.Print(queryBgColor)
+			}
 			t.Print(requestExtAttr)
 		}
 		if !t.negotiate {
@@ -2094,6 +2109,12 @@ func (t *tScreen) Terminal() (string, string) {
 	t.Lock()
 	defer t.Unlock()
 	return t.termName, t.termVers
+}
+
+func (t *tScreen) DefaultColors() (color.Color, color.Color) {
+	t.Lock()
+	defer t.Unlock()
+	return t.fgColor, t.bgColor
 }
 
 func (t *tScreen) KeyboardProtocol() KeyProtocol {

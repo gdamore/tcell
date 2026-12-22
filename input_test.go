@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gdamore/tcell/v3/color"
 	"github.com/gdamore/tcell/v3/vt"
 )
 
@@ -1902,6 +1903,68 @@ func TestC1StringTerminator(t *testing.T) {
 		if ev := scan(t, seq+"\x1b[?6c", 0); ev != nil {
 			if _, ok := ev.(*eventPrimaryAttributes); !ok {
 				t.Errorf("%q: got %T before DA1", seq, ev)
+			}
+		}
+	}
+}
+
+// TestOscTerminalColors checks OSC 10 (terminal default foreground) and
+// OSC 11 (terminal default background) color reply parsing.
+func TestOscTerminalColors(t *testing.T) {
+	scan := func(t *testing.T, seq string) Event {
+		t.Helper()
+		evch := make(chan Event, 4)
+		ip := newInputParser(evch)
+		ip.ScanUTF8([]byte(seq))
+		select {
+		case ev := <-evch:
+			return ev
+		case <-time.After(100 * time.Millisecond):
+			t.Fatalf("timeout waiting for event from %q", seq)
+			return nil
+		}
+	}
+
+	valid := []struct {
+		seq  string
+		code int
+		want color.Color
+	}{
+		{"\x1b]10;rgb:ffff/ffff/ffff\x1b\\", 10, color.NewRGBColor(0xff, 0xff, 0xff)},       // ST, 16-bit
+		{"\x1b]11;rgb:2828/2828/2828\x07", 11, color.NewRGBColor(0x28, 0x28, 0x28)},         // BEL, 16-bit
+		{"\x1b]11;rgb:0000/0000/0000\x1b\\", 11, color.NewRGBColor(0, 0, 0)},                // pure black (valid, not color.Default)
+		{"\x1b]11;rgb:f/8/0\x1b\\", 11, color.NewRGBColor(0xff, 0x88, 0x00)},                // 1-digit components
+		{"\x1b]10;rgb:12/ab/cd\x1b\\", 10, color.NewRGBColor(0x12, 0xab, 0xcd)},             // 2-digit components
+		{"\x1b]11;rgb:fff/800/000\x1b\\", 11, color.NewRGBColor(0xff, 0x80, 0x00)},          // 3-digit components
+		{"\x1b]11;rgb:f/80/fff\x1b\\", 11, color.NewRGBColor(0xff, 0x80, 0xff)},             // mixed digit widths
+		{"\x1b]11;rgba:1010/2020/3030/ffff\x1b\\", 11, color.NewRGBColor(0x10, 0x20, 0x30)}, // rgba prefix
+		{"\x1b]10;RGB:AABB/CCDD/EEFF\x1b\\", 10, color.NewRGBColor(0xaa, 0xcc, 0xee)},       // uppercase RGB/hex
+		{"\x1b]11;RGBA:00/7F/FF/FF\x07", 11, color.NewRGBColor(0x00, 0x7f, 0xff)},           // uppercase RGBA, BEL
+		{"\x9d11;rgb:1111/2222/3333\x9c", 11, color.NewRGBColor(0x11, 0x22, 0x33)},          // 8-bit C1 intro and ST
+	}
+	for _, tt := range valid {
+		ev := scan(t, tt.seq)
+		tc, ok := ev.(*eventTermColor)
+		if !ok || tc.Code != tt.code || tc.Color != tt.want || !tc.Color.Valid() || !tc.Color.IsRGB() {
+			t.Errorf("%q: got %T %+v, want code=%d color=%v", tt.seq, ev, ev, tt.code, tt.want)
+		}
+	}
+
+	invalid := []string{
+		"\x1b]10;\x1b\\",                    // empty payload
+		"\x1b]11;rgb:12/34\x1b\\",           // missing blue component
+		"\x1b]11;rgb:12/34/56/78\x1b\\",     // unexpected alpha on rgb:
+		"\x1b]11;rgba:12/34/56\x1b\\",       // missing alpha on rgba:
+		"\x1b]11;rgba:12/34/56/zz\x1b\\",    // non-hex alpha
+		"\x1b]11;rgb:12345/0000/0000\x1b\\", // >4 hex digits
+		"\x1b]11;rgb:/00/00\x1b\\",          // empty component
+		"\x1b]11;rgb:gg/00/00\x1b\\",        // non-hex digit
+		"\x1b]11;#282828\x1b\\",             // unsupported #rrggbb form
+	}
+	for _, seq := range invalid {
+		if ev := scan(t, seq+"\x1b[?6c"); ev != nil {
+			if _, ok := ev.(*eventPrimaryAttributes); !ok {
+				t.Errorf("%q: got unexpected %T before DA1", seq, ev)
 			}
 		}
 	}
