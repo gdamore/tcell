@@ -1444,7 +1444,12 @@ func (ip *inputParser) handleCsi(mode rune, params []byte, intermediate []byte) 
 			}
 		}
 		if len(PSubs) > 0 && len(PSubs[0]) > 0 {
+			// The kitty key field is key:shifted:base. The base layout key is
+			// the physical key, and it is present only if it differs from key.
 			base := PSubs[0][0]
+			if len(PSubs[0]) > 1 && PSubs[0][1] != 0 {
+				base = PSubs[0][1]
+			}
 			if baseKey, ok := csiUKeys[base]; ok {
 				physical = baseKey.Key
 				if physical == KeyRune && baseKey.Rune != 0 {

@@ -1871,3 +1871,35 @@ func TestC1StringTerminator(t *testing.T) {
 		}
 	}
 }
+
+func TestKittyBaseLayoutKey(t *testing.T) {
+	// The Cyrillic letter ka is on the key R of a US keyboard.
+	for _, tc := range []struct {
+		name, seq, str string
+		mod            ModMask
+	}{
+		{"plain", "\x1b[1082::114;;1082u", "к", ModNone},
+		{"shift", "\x1b[1082:1050:114;2;1050u", "К", ModShift},
+		{"ctrl", "\x1b[1082::114;5u", "к", ModCtrl},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evch := make(chan Event, 1)
+			ip := newInputParser(evch)
+			ip.advanced = true
+			ip.ScanUTF8([]byte(tc.seq))
+			select {
+			case ev := <-evch:
+				got, ok := ev.(*EventKey)
+				if !ok {
+					t.Fatalf("expected a key event, got %T", ev)
+				}
+				if got.Str() != tc.str || got.Modifiers() != tc.mod || got.Physical() != Key('r') {
+					t.Errorf("got str=%q mod=%v physical=%v, want str=%q mod=%v physical=%v",
+						got.Str(), got.Modifiers(), got.Physical(), tc.str, tc.mod, Key('r'))
+				}
+			default:
+				t.Fatal("no event")
+			}
+		})
+	}
+}
