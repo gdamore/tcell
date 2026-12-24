@@ -1200,6 +1200,11 @@ func (ip *inputParser) handleMouse(mode rune, params []int) {
 			button = ip.btnsDown
 			break
 		}
+		if btn&0x20 != 0 && button == ButtonNone {
+			// Motion with no button held: the terminal says every button is
+			// up, so drop any press whose release we never saw.
+			ip.btnsDown = ButtonNone
+		}
 		// record this press
 		ip.btnsDown |= button
 		// and use the full set so can see chords
