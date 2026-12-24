@@ -613,9 +613,14 @@ func (ip *inputParser) scan() {
 		c1 := false
 		if r >= 0xA0 {
 			// 8-bit extended Unicode we just treat as such - this will swallow anything else queued up
+			mod := ModNone
+			if ip.state == istEsc {
+				// legacy Alt encoding, as for ASCII below
+				mod = ModAlt
+			}
 			ip.state = istInit
 			physical, _ := keyFromRune(r)
-			ip.postKeyEx(KeyRune, string(r), ModNone, true, physical, 1)
+			ip.postKeyEx(KeyRune, string(r), mod, true, physical, 1)
 			continue
 		} else if r >= 0x80 {
 			// ISO 2022 control chars
