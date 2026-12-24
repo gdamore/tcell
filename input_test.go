@@ -1607,6 +1607,31 @@ func TestLegacyAltNKeepsNextKey(t *testing.T) {
 	}
 }
 
+// TestLegacyAltNonASCII verifies that ESC followed by a non-ASCII character is
+// reported with Alt, and that Alt does not stick to the next key.
+func TestLegacyAltNonASCII(t *testing.T) {
+	for _, str := range []string{"é", "ö", "ж", "你", "😀"} {
+		t.Run(str, func(t *testing.T) {
+			evch := make(chan Event, 10)
+			ip := newInputParser(evch)
+			ip.ScanUTF8([]byte("\x1b" + str + str))
+
+			for _, mod := range []ModMask{ModAlt, ModNone} {
+				if len(evch) == 0 {
+					t.Fatalf("missing key event, want %q with modifiers %v", str, mod)
+				}
+				kev, ok := (<-evch).(*EventKey)
+				if !ok || kev.Key() != KeyRune || kev.Str() != str || kev.Modifiers() != mod {
+					t.Fatalf("got %v, want %q with modifiers %v", kev, str, mod)
+				}
+			}
+			if len(evch) != 0 {
+				t.Fatalf("%d unexpected events", len(evch))
+			}
+		})
+	}
+}
+
 // A lone ESC O / ESC P becomes Alt+O / Alt+P once the sequence deadline
 // passes; ESC O followed by a key byte stays an SS3 key.
 func TestLegacyAltOPAfterTimeout(t *testing.T) {
