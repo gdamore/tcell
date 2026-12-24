@@ -1172,10 +1172,11 @@ func PaletteColor(index int) Color {
 // be tracked separately if full detail is needed. (A zero alpha
 // becomes the default color, which means no color change at all.)
 func FromImageColor(imageColor ic.Color) Color {
-	r, g, b, a := imageColor.RGBA()
-	if a == 0 {
+	// RGBA returns premultiplied channels. Recover the original color
+	// before discarding non-zero alpha.
+	c := ic.NRGBA64Model.Convert(imageColor).(ic.NRGBA64)
+	if c.A == 0 {
 		return Default
 	}
-	// NOTE image/color.Color RGB values range is [0, 0xFFFF] as uint32
-	return NewRGBColor(int32(r>>8), int32(g>>8), int32(b>>8))
+	return NewRGBColor(int32(c.R>>8), int32(c.G>>8), int32(c.B>>8))
 }
