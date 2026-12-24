@@ -723,7 +723,14 @@ func (ip *inputParser) scan() {
 					mod := ModAlt
 					if r < ' ' {
 						mod |= ModCtrl
-						r += 0x60
+						switch {
+						case r == 0:
+							r = ' '
+						case r <= 26:
+							r += 0x60
+						default: // Ctrl-\, Ctrl-], Ctrl-^ and Ctrl-_
+							r += 0x40
+						}
 					}
 					physical, _ := keyFromRune(r)
 					ip.postKeyEx(KeyRune, string(r), mod, true, physical, 1)
