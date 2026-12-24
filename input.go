@@ -206,17 +206,23 @@ func (ip *inputParser) SetPixelMouse(on bool) {
 }
 
 func (ip *inputParser) SetSize(ws WindowSize) {
-	if ip.nested != nil {
-		ip.nested.SetSize(ws)
-		return
-	}
 	go func() {
 		ip.l.Lock()
-		ip.rows = ws.Height
-		ip.cols = ws.Width
+		ip.setDimensions(ws.Width, ws.Height)
 		ip.post(newEventResize(ws))
 		ip.l.Unlock()
 	}()
+}
+
+// setDimensions records the screen size used for clipping mouse coordinates,
+// here and in the nested parser, if one exists. Called with the lock held.
+func (ip *inputParser) setDimensions(width, height int) {
+	ip.rows, ip.cols = height, width
+	if nested := ip.nested; nested != nil {
+		nested.l.Lock()
+		nested.rows, nested.cols = height, width
+		nested.l.Unlock()
+	}
 }
 
 func (ip *inputParser) post(ev Event) {
@@ -1625,12 +1631,7 @@ func (ip *inputParser) handleCsi(mode rune, params []byte, intermediate []byte) 
 				width := P[2]
 				if height != ip.rows || width != ip.cols {
 					// Not through SetSize's goroutine, so that the pixel size report sent after it is paired with this size.
-					ip.rows, ip.cols = height, width
-					if nested := ip.nested; nested != nil {
-						nested.l.Lock()
-						nested.rows, nested.cols = height, width
-						nested.l.Unlock()
-					}
+					ip.setDimensions(width, height)
 					ip.post(newEventResize(WindowSize{Width: width, Height: height}))
 				}
 				return

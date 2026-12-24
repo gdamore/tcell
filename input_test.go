@@ -1861,6 +1861,49 @@ func TestInputWindowSizeReportNested(t *testing.T) {
 	}
 }
 
+// TestInputSetSizeNested tests that a resize reaches both parsers once the nested Win32 parser exists.
+func TestInputSetSizeNested(t *testing.T) {
+	evch := make(chan Event, 10)
+	ip := newInputParser(evch)
+	ip.rows, ip.cols = 25, 80
+
+	next := func() Event {
+		t.Helper()
+		select {
+		case ev := <-evch:
+			return ev
+		case <-time.After(time.Second):
+			t.Fatal("Timeout waiting for event")
+			return nil
+		}
+	}
+
+	// A character without a virtual key, as in pasted text, creates the nested parser.
+	ip.ScanUTF8([]byte("\x1b[0;0;97;1;0;1_"))
+	next()
+
+	ip.SetSize(WindowSize{Width: 100, Height: 30})
+	if width, height := next().(*EventResize).Size(); width != 100 || height != 30 {
+		t.Errorf("Expected size 100x30, got %dx%d", width, height)
+	}
+
+	mouse := "\x1b[<0;95;28M"
+	ip.ScanUTF8([]byte(mouse))
+	if x, y := next().(*EventMouse).Position(); x != 94 || y != 27 {
+		t.Errorf("Expected mouse at 94,27, got %d,%d", x, y)
+	}
+
+	for _, b := range []byte(mouse) {
+		ip.ScanUTF8(fmt.Appendf(nil, "\x1b[0;0;%d;1;0;1_", b))
+	}
+	if x, y := next().(*EventMouse).Position(); x != 94 || y != 27 {
+		t.Errorf("Expected nested mouse at 94,27, got %d,%d", x, y)
+	}
+	if len(evch) != 0 {
+		t.Errorf("Expected no more events, got %T", <-evch)
+	}
+}
+
 func TestC1StringTerminator(t *testing.T) {
 	scan := func(t *testing.T, seq string, maxLen int) Event {
 		t.Helper()
