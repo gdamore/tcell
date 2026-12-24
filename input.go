@@ -38,6 +38,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/gdamore/tcell/v3/color"
 	"github.com/gdamore/tcell/v3/vt"
 )
 
@@ -494,10 +495,14 @@ var csiUKeys = map[int]keyMap{
 	57442: {Key: KeyCtrl},  // LEFT_CONTROL
 	57443: {Key: KeyAlt},   // LEFT_ALT
 	57444: {Key: KeyMeta},  // LEFT_SUPER
+	57445: {Key: KeyHyper}, // LEFT_HYPER
+	57446: {Key: KeyMeta},  // LEFT_META (not separated from Super)
 	57447: {Key: KeyShift}, // RIGHT_SHIFT
 	57448: {Key: KeyCtrl},  // RIGHT_CONTROL
 	57449: {Key: KeyAlt},   // RIGHT_ALT
 	57450: {Key: KeyMeta},  // RIGHT_SUPER
+	57451: {Key: KeyHyper}, // RIGHT_HYPER
+	57452: {Key: KeyMeta},  // RIGHT_META (not separated from Super)
 
 	// TODO: Media keys
 }
@@ -614,7 +619,17 @@ func (ip *inputParser) scan() {
 			continue
 		} else if r >= 0x80 {
 			// ISO 2022 control chars
-			ip.state = istEsc
+			if r == 0x9c { // C1 ST (String Terminator), 8-bit form of ESC \
+				switch ip.state {
+				case istOsc, istXda, istPm, istApc, istSos, istDcs:
+					ip.strState = ip.state
+					ip.state = istSt
+				default:
+					ip.state = istEsc
+				}
+			} else {
+				ip.state = istEsc
+			}
 			c1 = true
 			r -= 0x40
 			// we fall through so it will be treated as the 7-bit equivalent
@@ -891,7 +906,61 @@ func (ip *inputParser) handleOsc(str string) {
 			ip.post(NewEventClipboard(decoded[:count]))
 			return
 		}
+	} else if content, ok := strings.CutPrefix(str, "10;"); ok { // OSC 10: terminal default foreground color
+		if c, ok := parseOscColor(content); ok {
+			ip.post(&eventTermColor{Code: 10, Color: c})
+		}
+	} else if content, ok := strings.CutPrefix(str, "11;"); ok { // OSC 11: terminal default background color
+		if c, ok := parseOscColor(content); ok {
+			ip.post(&eventTermColor{Code: 11, Color: c})
+		}
 	}
+}
+
+// parseOscColor parses an XParseColor RGB/RGBA specification such as
+// "rgb:2828/2828/2828" or "rgba:ffff/0000/8080/ffff" (1-4 hex digits per
+// component).
+func parseOscColor(spec string) (color.Color, bool) {
+	var body string
+	var wantParts int
+	switch {
+	case len(spec) >= 5 && strings.EqualFold(spec[:5], "rgba:"):
+		body = spec[5:]
+		wantParts = 4
+	case len(spec) >= 4 && strings.EqualFold(spec[:4], "rgb:"):
+		body = spec[4:]
+		wantParts = 3
+	default:
+		return color.Default, false
+	}
+
+	parts := strings.Split(body, "/")
+	if len(parts) != wantParts {
+		return color.Default, false
+	}
+	var comps [4]int32
+	for i := range wantParts {
+		v, ok := parseHexComponent(parts[i])
+		if !ok {
+			return color.Default, false
+		}
+		comps[i] = v
+	}
+	return color.NewRGBColor(comps[0], comps[1], comps[2]), true
+}
+
+// parseHexComponent scales a 1-4 digit hex color component to an 8-bit value
+// (e.g. "f" -> 0xff, "28" -> 0x28, "2828" -> 0x28).
+func parseHexComponent(s string) (int32, bool) {
+	if len(s) < 1 || len(s) > 4 {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s, 16, 16)
+	if err != nil {
+		return 0, false
+	}
+	maxV := uint64(1)<<(4*len(s)) - 1
+	return int32((v*255 + maxV/2) / maxV), true
 }
 
 func (ip *inputParser) handleXda(str string) {
@@ -1023,10 +1092,14 @@ func kittyModifierKey(code int) ModMask {
 		return ModLAlt
 	case 57449:
 		return ModRAlt
-	case 57444:
+	case 57444, 57446:
 		return ModLMeta
-	case 57450:
+	case 57450, 57452:
 		return ModRMeta
+	case 57445:
+		return ModLHyper
+	case 57451:
+		return ModRHyper
 	default:
 		return ModNone
 	}
@@ -1706,4 +1779,12 @@ const (
 type eventXTermKbdMode struct {
 	EventTime
 	Mode XtermKbdMode
+}
+
+// eventTermColor reports the terminal's default foreground (OSC 10) or
+// background (OSC 11) color.
+type eventTermColor struct {
+	EventTime
+	Code  int
+	Color color.Color
 }

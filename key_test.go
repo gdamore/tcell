@@ -47,6 +47,15 @@ func TestEventKeyNameSidedModifiers(t *testing.T) {
 	}
 }
 
+func TestEventKeyNameHelp(t *testing.T) {
+	if got := NewEventKey(KeyHelp, "", ModNone).Name(); got != "Help" {
+		t.Errorf("Name() = %q, want %q", got, "Help")
+	}
+	if got := NewEventKey(KeyHelp, "", ModShift).Name(); got != "Shift+Help" {
+		t.Errorf("Name() = %q, want %q", got, "Shift+Help")
+	}
+}
+
 func TestEventKeyAdvancedNormalization(t *testing.T) {
 	tests := []struct {
 		name         string
