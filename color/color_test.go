@@ -140,6 +140,17 @@ func TestColorRGB(t *testing.T) {
 	}
 }
 
+func TestFromImageColorPartialAlpha(t *testing.T) {
+	for _, input := range []ic.Color{
+		ic.NRGBA{R: 255, A: 128},
+		ic.RGBA{R: 128, A: 128},
+	} {
+		if got := FromImageColor(input).Hex(); got != 0xff0000 {
+			t.Errorf("FromImageColor(%#v) = %#x, want red", input, got)
+		}
+	}
+}
+
 // TestFromImageColor tests converting from image.Color to Color.
 func TestFromImageColor(t *testing.T) {
 	red := ic.RGBA{0xFF, 0x00, 0x00, 0x01}
