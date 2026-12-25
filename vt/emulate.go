@@ -248,6 +248,7 @@ func NewEmulator(be Backend, opts ...EmulatorOpt) Emulator {
 		stopQ:        stopQ,
 		style:        defStyle,
 		defaultStyle: defStyle,
+		saved:        savedCursor{style: defStyle},
 		ansiModes: map[AnsiMode]ModeStatus{
 			AmNewLineMode: ModeOff,
 		},
