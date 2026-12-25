@@ -242,6 +242,7 @@ type tScreen struct {
 	h                  int
 	w                  int
 	fini               bool
+	drawErr            error // first write error of the current frame
 	cells              CellBuffer
 	buffering          bool // true if we are collecting writes to buf instead of sending directly to out
 	buf                bytes.Buffer
@@ -1095,8 +1096,17 @@ func (t *tScreen) csi(final byte, params ...int) {
 	buf = append(buf, final)
 	if t.buffering {
 		_, _ = t.buf.Write(buf)
-	} else {
-		_, _ = t.tty.Write(buf)
+	} else if _, err := t.tty.Write(buf); err != nil {
+		t.recordDrawError(err)
+	}
+}
+
+// recordDrawError remembers the first write error of the current frame. Drawing
+// stays best effort: the rest of the frame is still written, and the error is
+// reported once by Show rather than once per cell.
+func (t *tScreen) recordDrawError(err error) {
+	if err != nil && t.drawErr == nil {
+		t.drawErr = err
 	}
 }
 
@@ -1106,7 +1116,18 @@ func (t *tScreen) Show() {
 		t.resize()
 		t.draw()
 	}
+	err := t.drawErr
+	t.drawErr = nil
 	t.Unlock()
+	if err != nil {
+		// One event per frame: the error is cleared here, so a terminal that
+		// stays broken reports once per Show rather than flooding the queue,
+		// and a write that succeeds again clears the state.
+		select {
+		case t.eventQ <- NewEventError(err):
+		case <-t.quit:
+		}
+	}
 }
 
 func (t *tScreen) clearScreen() {
@@ -1190,7 +1211,9 @@ func (t *tScreen) draw() {
 	// restore the cursor
 	t.showCursor()
 
-	_, _ = t.buf.WriteTo(t.tty)
+	if _, err := t.buf.WriteTo(t.tty); err != nil {
+		t.recordDrawError(err)
+	}
 }
 
 func (t *tScreen) EnableMouse(flags ...MouseFlags) {
