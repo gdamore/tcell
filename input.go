@@ -717,6 +717,10 @@ func (ip *inputParser) scan() {
 				// Linux console only, does not conform to ECMA
 				ip.state = istInit
 				ip.postKey(KeyBacktab, "", ModNone)
+			case '\r':
+				// CR is Enter, as without the ESC prefix, not Ctrl-M
+				ip.state = istInit
+				ip.postKey(KeyEnter, "", ModAlt)
 			default:
 				if r == '\x1b' {
 					// leading ESC to capture alt
