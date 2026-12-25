@@ -635,6 +635,8 @@ func TestSpecialKeys(t *testing.T) {
 		{"Tab", []byte{'\t'}, KeyTab, ModNone, ""},
 		{"NL", []byte{'\n'}, KeyCtrlJ, ModCtrl, ""},
 		{"CR", []byte{'\r'}, KeyEnter, ModNone, ""},
+		{"Esc-CR", []byte{'\x1b', '\r'}, KeyEnter, ModAlt, ""},
+		{"Esc-Esc-CR", []byte{'\x1b', '\x1b', '\r'}, KeyEnter, ModAlt, ""},
 		{"Backspace", []byte{'\b'}, KeyBackspace, ModNone, ""},
 		{"Delete", []byte{'\x7f'}, KeyBackspace, ModNone, ""},
 		{"CSI-A", []byte{'\x1b', '[', 'A'}, KeyUp, ModNone, ""},
