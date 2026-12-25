@@ -1193,6 +1193,24 @@ func TestSaveCursorSgr(t *testing.T) {
 	CheckColors(t, term, 2, 0, color.Silver, color.Black)
 }
 
+// TestRestoreCursorUnsaved tests that restoring a cursor that was never saved
+// moves home and selects the default style.
+func TestRestoreCursorUnsaved(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	WriteF(t, term, "\x1b[5;5H\x1b[1;33;44mA")
+	WriteF(t, term, "\x1b8") // restore cursor
+	CheckPos(t, term, 0, 0)
+	WriteF(t, term, "B\x1b[4mC\x1b[K")
+	CheckContent(t, term, 0, 0, "B")
+	CheckAttrs(t, term, 0, 0, vt.Plain)
+	CheckColors(t, term, 0, 0, color.Silver, color.Black)
+	CheckContent(t, term, 1, 0, "C")
+	CheckAttrs(t, term, 1, 0, vt.Underline)
+}
+
 func TestReset(t *testing.T) {
 	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})
 	defer MustClose(t, term)
