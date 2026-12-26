@@ -280,10 +280,9 @@ type tScreen struct {
 	cursorColor        color.Color
 	cursorRGB          string
 	cursorFg           string
-	stopQ              chan struct{}  // closed to stop mainLoop and the handling of input
-	readStopQ          chan struct{}  // closed to stop inputLoop
-	inputDoneQ         chan struct{}  // closed when inputLoop returns
-	readWG             sync.WaitGroup // tracks tty.Read calls started by inputLoop
+	stopQ              chan struct{} // closed to stop mainLoop and the handling of input
+	readStopQ          chan struct{} // closed to stop inputLoop
+	inputDoneQ         chan struct{} // closed when inputLoop returns
 	eventQ             chan Event
 	initQ              chan Event
 	initted            bool
@@ -1550,14 +1549,16 @@ func (t *tScreen) inputLoop(stopQ, readStopQ, doneQ chan struct{}) {
 		case <-readStopQ:
 			return
 		default:
-			t.readWG.Add(1)
 			go func() {
-				defer t.readWG.Done()
 				n, e = t.tty.Read(chunk)
 				close(readDone)
 			}()
 			select {
 			case <-readStopQ:
+				// disengage stops the tty right after closing readStopQ, which
+				// wakes the read. Wait for it so that it cannot still be running
+				// when the tty is started again.
+				<-readDone
 				return
 			case <-readDone:
 			}
@@ -1568,6 +1569,12 @@ func (t *tScreen) inputLoop(stopQ, readStopQ, doneQ chan struct{}) {
 			t.Lock()
 			running := t.running
 			t.Unlock()
+			select {
+			case <-readStopQ:
+				// the read failed because disengage stopped the tty
+				running = false
+			default:
+			}
 			if running {
 				select {
 				case t.eventQ <- NewEventError(e):
@@ -1995,12 +2002,9 @@ func (t *tScreen) disengageFinish() {
 	t.awaitTerminal()
 	close(t.readStopQ)
 	_ = t.tty.Drain()
-	<-t.inputDoneQ
-
+	// Stop wakes a blocked read, which inputLoop waits for before it returns.
 	_ = t.tty.Stop()
-	// Stop wakes a read that inputLoop abandoned; wait for it, so that it
-	// cannot run against the terminal after a later Start.
-	t.readWG.Wait()
+	<-t.inputDoneQ
 }
 
 // awaitTerminal waits until the terminal has answered a primary device
