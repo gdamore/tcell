@@ -280,9 +280,10 @@ type tScreen struct {
 	cursorColor        color.Color
 	cursorRGB          string
 	cursorFg           string
-	stopQ              chan struct{} // closed to stop mainLoop and the handling of input
-	readStopQ          chan struct{} // closed to stop inputLoop
-	inputDoneQ         chan struct{} // closed when inputLoop returns
+	stopQ              chan struct{}  // closed to stop mainLoop and the handling of input
+	readStopQ          chan struct{}  // closed to stop inputLoop
+	inputDoneQ         chan struct{}  // closed when inputLoop returns
+	readWG             sync.WaitGroup // tracks tty.Read calls started by inputLoop
 	eventQ             chan Event
 	initQ              chan Event
 	initted            bool
@@ -1549,7 +1550,9 @@ func (t *tScreen) inputLoop(stopQ, readStopQ, doneQ chan struct{}) {
 		case <-readStopQ:
 			return
 		default:
+			t.readWG.Add(1)
 			go func() {
+				defer t.readWG.Done()
 				n, e = t.tty.Read(chunk)
 				close(readDone)
 			}()
@@ -1995,6 +1998,9 @@ func (t *tScreen) disengageFinish() {
 	<-t.inputDoneQ
 
 	_ = t.tty.Stop()
+	// Stop wakes a read that inputLoop abandoned; wait for it, so that it
+	// cannot run against the terminal after a later Start.
+	t.readWG.Wait()
 }
 
 // awaitTerminal waits until the terminal has answered a primary device
