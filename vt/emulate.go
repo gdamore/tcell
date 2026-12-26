@@ -303,6 +303,7 @@ func NewEmulator(be Backend, opts ...EmulatorOpt) Emulator {
 // a Backend.  It implements the common escape sequence handling and high
 // level functionality that a real terminal emulator, or a mock, would need.
 type emulator struct {
+	stopLock       sync.RWMutex // guards stopQ, which Start replaces
 	stopQ          chan bool
 	writeQ         chan any // queues data from application to emulator
 	readQ          chan any // queues data from emulator to application
@@ -2396,7 +2397,7 @@ func (em *emulator) SendRaw(b []byte) {
 
 	// Do not attempt to send *anything* if we are stopped.
 	select {
-	case <-em.stopQ:
+	case <-em.getStopQ():
 		return
 	default:
 	}
@@ -2410,7 +2411,7 @@ func (em *emulator) SendRaw(b []byte) {
 		default:
 			select {
 			case em.readQ <- ch:
-			case <-em.stopQ:
+			case <-em.getStopQ():
 				return
 			}
 		}
@@ -2439,7 +2440,7 @@ func (em *emulator) KeyEvent(ev KeyEvent) {
 func (em *emulator) ResizeEvent(size Coord) {
 	select {
 	case em.writeQ <- size:
-	case <-em.stopQ:
+	case <-em.getStopQ():
 	}
 }
 
@@ -2854,8 +2855,16 @@ func (em *emulator) SetId(name string, version string) {
 	em.vers = version
 }
 
+func (em *emulator) getStopQ() chan bool {
+	em.stopLock.RLock()
+	defer em.stopLock.RUnlock()
+	return em.stopQ
+}
+
 // Start the terminal emulator.
 func (em *emulator) Start() error {
+	em.stopLock.Lock()
+	defer em.stopLock.Unlock()
 	select {
 	case <-em.stopQ:
 	default:
@@ -2871,6 +2880,8 @@ func (em *emulator) Start() error {
 // Stop the terminal emulator.  This also wakes any blocked
 // Read or Write calls, which will return an error.
 func (em *emulator) Stop() error {
+	em.stopLock.Lock()
+	defer em.stopLock.Unlock()
 	select {
 	case <-em.stopQ:
 	default:
@@ -2882,13 +2893,14 @@ func (em *emulator) Stop() error {
 // Drain pending output to the terminal emulator.
 func (em *emulator) Drain() error {
 	q := make(chan bool)
+	stopQ := em.getStopQ()
 	select {
 	case em.writeQ <- q:
-	case <-em.stopQ:
+	case <-stopQ:
 	}
 	select {
 	case <-q:
-	case <-em.stopQ:
+	case <-stopQ:
 	}
 	// make sure to wake the reader
 	select {
@@ -2900,7 +2912,7 @@ func (em *emulator) Drain() error {
 
 // Write data to the emulator (commands).
 func (em *emulator) Write(data []byte) (n int, err error) {
-	stopQ := em.stopQ
+	stopQ := em.getStopQ()
 	writeQ := em.writeQ
 	drainQ := make(chan bool)
 	select {
@@ -2925,7 +2937,7 @@ func (em *emulator) Write(data []byte) (n int, err error) {
 
 // Read data (key events, etc.) from the emulator.
 func (em *emulator) Read(data []byte) (n int, err error) {
-	stopQ := em.stopQ
+	stopQ := em.getStopQ()
 	readQ := em.readQ
 
 	n = 0
