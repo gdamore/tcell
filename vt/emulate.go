@@ -2863,16 +2863,16 @@ func (em *emulator) getStopQ() chan bool {
 
 // Start the terminal emulator.
 func (em *emulator) Start() error {
+	em.stopLock.Lock()
+	defer em.stopLock.Unlock()
 	select {
-	case <-em.getStopQ():
+	case <-em.stopQ:
 	default:
 		// already running
 		return errors.New("terminal already started")
 	}
 	stopQ := make(chan bool)
-	em.stopLock.Lock()
 	em.stopQ = stopQ
-	em.stopLock.Unlock()
 	go em.run(stopQ)
 	return nil
 }
@@ -2880,10 +2880,12 @@ func (em *emulator) Start() error {
 // Stop the terminal emulator.  This also wakes any blocked
 // Read or Write calls, which will return an error.
 func (em *emulator) Stop() error {
+	em.stopLock.Lock()
+	defer em.stopLock.Unlock()
 	select {
-	case <-em.getStopQ():
+	case <-em.stopQ:
 	default:
-		close(em.getStopQ())
+		close(em.stopQ)
 	}
 	return nil
 }
@@ -2891,13 +2893,14 @@ func (em *emulator) Stop() error {
 // Drain pending output to the terminal emulator.
 func (em *emulator) Drain() error {
 	q := make(chan bool)
+	stopQ := em.getStopQ()
 	select {
 	case em.writeQ <- q:
-	case <-em.getStopQ():
+	case <-stopQ:
 	}
 	select {
 	case <-q:
-	case <-em.getStopQ():
+	case <-stopQ:
 	}
 	// make sure to wake the reader
 	select {
