@@ -1549,6 +1549,44 @@ func TestCPLv3(t *testing.T) {
 	CheckContent(t, term, 2, 3, "")
 }
 
+// TestCNLAndCPLMargins checks that CNL and CPL return to the same column as CR.
+func TestCNLAndCPLMargins(t *testing.T) {
+	cases := []struct {
+		name          string
+		margins       bool
+		startX, wantX Col
+	}{
+		{"inside margins", true, 4, 2},
+		{"at left margin", true, 2, 2},
+		{"past right margin", true, 7, 2},
+		{"before left margin", true, 1, 0},
+		{"without margins", false, 4, 0},
+	}
+	for _, cmd := range []struct {
+		name, seq string
+		wantY     Row
+	}{
+		{"CNL", "\033[E", 3},
+		{"CPL", "\033[F", 1},
+	} {
+		for _, tc := range cases {
+			t.Run(cmd.name+"/"+tc.name, func(t *testing.T) {
+				term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 5})
+				defer MustClose(t, term)
+				MustStart(t, term)
+
+				if tc.margins {
+					WriteF(t, term, "\033[?69h\033[3;6s") // margins at columns 3 and 6
+				}
+				WriteF(t, term, "\033[3;%dH", tc.startX+1)
+				CheckPos(t, term, tc.startX, 2)
+				WriteF(t, term, "%s", cmd.seq)
+				CheckPos(t, term, tc.wantX, cmd.wantY)
+			})
+		}
+	}
+}
+
 // TestILv1 tests inserting a line.
 func TestILv1(t *testing.T) {
 	term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 5})
