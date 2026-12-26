@@ -926,22 +926,16 @@ func (em *emulator) processCursorBackward(str string) {
 // processCursorNextLine implements CNL.
 func (em *emulator) processCursorNextLine(str string) {
 	if pi, err := numericParams(str, 1); err == nil {
-		em.autoWrap = false
 		em.moveDownN(Row(max(1, pi[0])))
-		pos := em.getPosition()
-		pos.X = 0
-		em.setPosition(pos)
+		em.processCarriageReturn()
 	}
 }
 
 // processCursorPreviousLine implements CPL.
 func (em *emulator) processCursorPreviousLine(str string) {
 	if pi, err := numericParams(str, 1); err == nil {
-		em.autoWrap = false
 		em.moveUpN(Row(max(1, pi[0])))
-		pos := em.getPosition()
-		pos.X = 0
-		em.setPosition(pos)
+		em.processCarriageReturn()
 	}
 }
 
