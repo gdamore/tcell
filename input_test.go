@@ -1255,6 +1255,50 @@ func TestAdvancedKittyHyperAndMetaKeys(t *testing.T) {
 	}
 }
 
+func TestKittyFunctionalKeyIsNotText(t *testing.T) {
+	seqs := []string{
+		"\x1b[57453u",     // ISO_LEVEL3_SHIFT (AltGr) press
+		"\x1b[57453;1:3u", // ISO_LEVEL3_SHIFT (AltGr) release
+		"\x1b[57430u",     // MEDIA_PLAY_PAUSE
+		"\x1b[57440;5u",   // MUTE_VOLUME with Ctrl
+	}
+	for _, advanced := range []bool{false, true} {
+		for _, seq := range seqs {
+			evch := make(chan Event, 10)
+			ip := newInputParser(evch)
+			ip.advanced = advanced
+
+			// The key itself is dropped, and the one after it still arrives.
+			ip.ScanUTF8([]byte(seq + "\x1b[113;;64u"))
+
+			got := nextKey(evch)
+			if got == nil {
+				t.Fatalf("%q: expected the key event that follows", seq)
+			}
+			if got.Key() != KeyRune || got.Str() != "@" {
+				t.Fatalf("%q: got key=%v str=%q, want only the \"@\" that follows", seq, got.Key(), got.Str())
+			}
+		}
+	}
+}
+
+func TestKittyPrivateUseTextIsKept(t *testing.T) {
+	evch := make(chan Event, 10)
+	ip := newInputParser(evch)
+	ip.advanced = true
+
+	// A layout can type a private use character. It arrives as associated text.
+	ip.ScanUTF8([]byte("\x1b[107;3;63743u"))
+
+	got := nextKey(evch)
+	if got == nil {
+		t.Fatal("expected key event")
+	}
+	if got.Key() != KeyRune || got.Str() != "\uf8ff" {
+		t.Fatalf("got key=%v str=%q, want %q", got.Key(), got.Str(), "\uf8ff")
+	}
+}
+
 func TestAdvancedKittyParameterParseErrorKeepsSubparametersAligned(t *testing.T) {
 	evch := make(chan Event, 10)
 	ip := newInputParser(evch)
