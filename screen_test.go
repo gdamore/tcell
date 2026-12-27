@@ -169,3 +169,43 @@ func TestSetContentConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestPutStrClipLeft(t *testing.T) {
+	s := &baseScreen{screenImpl: &tScreen{}}
+	s.GetCells().Resize(4, 1)
+	s.PutStr(0, 0, "界--")
+	s.PutStr(-1, 0, "ABC")
+	for x, want := range []string{"B", "C", "-", "-"} {
+		if got, _, width := s.Get(x, 0); got != want || width != 1 {
+			t.Errorf("column %d: got %q width %d, want %q width 1", x, got, width, want)
+		}
+	}
+}
+
+func TestPutStrStyledClipLeft(t *testing.T) {
+	s := &baseScreen{screenImpl: &tScreen{}}
+	s.GetCells().Resize(3, 1)
+	style := StyleDefault.Foreground(ColorRed)
+	for _, tc := range []struct {
+		x    int
+		text string
+		want string
+	}{
+		{-1, "e\u0301AB", "AB."},
+		{-2, "界AB", "AB."},
+		{-1, "界AB", " AB"},
+		{-2, "界", "..."},
+	} {
+		s.Fill('.', StyleDefault)
+		s.PutStrStyled(tc.x, 0, tc.text, style)
+		for x, want := range tc.want {
+			wantStyle := style
+			if want == '.' {
+				wantStyle = StyleDefault
+			}
+			if got, st, _ := s.Get(x, 0); got != string(want) || st != wantStyle {
+				t.Errorf("PutStrStyled(%d, 0, %q): column %d got %q/%v, want %q/%v", tc.x, tc.text, x, got, st, want, wantStyle)
+			}
+		}
+	}
+}

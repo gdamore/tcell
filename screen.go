@@ -427,11 +427,27 @@ func (b *baseScreen) PutStrStyled(x int, y int, str string, style Style) {
 	b.Lock()
 	defer b.Unlock()
 	cols, rows := cells.Size()
+	if y < 0 || y >= rows || x >= cols || cols == 0 {
+		return
+	}
 	if cells.sanitizeContent {
 		str = stripOSCControlsIfNeeded(str)
 	}
+	if x < 0 {
+		// Skip whole graphemes, counting screen columns rather than bytes.
+		g := textWidthOptions.StringGraphemes(str)
+		for x < 0 && g.Next() {
+			x += g.Width()
+			str = str[len(g.Value()):]
+		}
+		if x > 0 {
+			// A wide grapheme straddles the left edge. As at the right
+			// edge, draw a space in the one visible column.
+			cells.put(0, y, " ", style)
+		}
+	}
 	width := 0
-	for str != "" && x < cols && y < rows {
+	for str != "" && x < cols {
 		str, width = cells.put(x, y, str, style)
 		if width == 0 {
 			break
