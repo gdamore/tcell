@@ -427,6 +427,13 @@ var csiAllKeys = map[csiParamMode]keyMap{
 	{M: '~', P: 201}: {Key: keyPasteEnd},
 }
 
+// The kitty keyboard protocol numbers functional keys from this part of the
+// Unicode private use area.
+const (
+	kittyFunctionalMin = 57344
+	kittyFunctionalMax = 63743
+)
+
 // keys reported using Kitty csi-u protocol
 var csiUKeys = map[int]keyMap{
 	27:    {Key: KeyESC},
@@ -1608,6 +1615,10 @@ func (ip *inputParser) handleCsi(mode rune, params []byte, intermediate []byte) 
 			}
 			if key != KeyRune {
 				ip.postKeyEx(key, "", mod, pressed, physical, repeat)
+			} else if chr >= kittyFunctionalMin && chr <= kittyFunctionalMax {
+				// a functional key that has no Key of its own (AltGr, media keys);
+				// the number only names the key, it is not a character
+				return
 			} else if chr != 0 {
 				ip.postKeyEx(KeyRune, string(chr), mod, pressed, physical, repeat)
 			}
