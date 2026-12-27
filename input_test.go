@@ -692,6 +692,11 @@ func TestSpecialKeys(t *testing.T) {
 		{"SS3-Keypad-Subtract", []byte{'\x1b', 'O', 'm'}, KeyRune, ModNone, "-"},
 		{"SS3-Keypad-Divide", []byte{'\x1b', 'O', 'o'}, KeyRune, ModNone, "/"},
 		{"SS3-Keypad-Equal", []byte{'\x1b', 'O', 'X'}, KeyRune, ModNone, "="},
+		{"SS3-a", []byte{'\x1b', 'O', 'a'}, KeyUp, ModCtrl, ""}, // rxvt
+		{"SS3-b", []byte{'\x1b', 'O', 'b'}, KeyDown, ModCtrl, ""},
+		{"SS3-c", []byte{'\x1b', 'O', 'c'}, KeyRight, ModCtrl, ""},
+		{"SS3-d", []byte{'\x1b', 'O', 'd'}, KeyLeft, ModCtrl, ""},
+		{"Esc-SS3-d", []byte{'\x1b', '\x1b', 'O', 'd'}, KeyLeft, ModAlt | ModCtrl, ""},
 		// Legacy key reporting normalizes Shift away for printable runes.
 		{"SS3-Keypad-Multiply-Shift", []byte{'\x1b', 'O', '1', ';', '2', 'j'}, KeyRune, ModNone, "*"},
 		{"SS3-Keypad-Multiply-Shift-Short", []byte{'\x1b', 'O', '2', 'j'}, KeyRune, ModNone, "*"},

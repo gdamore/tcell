@@ -557,6 +557,7 @@ var winKeys = map[int]Key{
 type ss3Key struct {
 	key Key
 	str string
+	mod ModMask
 }
 
 // keys by their SS3 - used in application mode usually (legacy VT-style)
@@ -594,6 +595,12 @@ var ss3Keys = map[rune]ss3Key{
 	'm': {key: KeyRune, str: "-"},
 	'o': {key: KeyRune, str: "/"},
 	'X': {key: KeyRune, str: "="},
+
+	// rxvt reports Ctrl with the arrow keys this way, and Shift as CSI a to CSI d.
+	'a': {key: KeyUp, mod: ModCtrl},
+	'b': {key: KeyDown, mod: ModCtrl},
+	'c': {key: KeyRight, mod: ModCtrl},
+	'd': {key: KeyLeft, mod: ModCtrl},
 }
 
 // linux terminal uses these non ECMA keys prefixed by CSI-[
@@ -785,7 +792,7 @@ func (ip *inputParser) scan() {
 				// parameters that do not match one of these forms, we just discard it.
 				if len(ip.csiParams) == 0 {
 					// simple SS3 case
-					ip.postKey(k.key, k.str, ModNone)
+					ip.postKey(k.key, k.str, k.mod)
 				} else if parts := strings.Split(string(ip.csiParams), ";"); len(parts) >= 1 {
 					// SS3 with modifier (old style).  Note old terminfo would declare these as high
 					// numbered function keys, but we encode as modified since that's how they are entered.
