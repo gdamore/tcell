@@ -222,3 +222,16 @@ func TestUnderlineBadTypePanics(t *testing.T) {
 
 	_ = StyleDefault.Underline("bad")
 }
+
+func TestStyleUrlIdStripsOSC8Separators(t *testing.T) {
+	// ';' separates the OSC 8 parameter list from the URI and ':' separates
+	// parameters, so either one in an id would let the id inject extra
+	// parameters or replace the URI the terminal sees.
+	s := StyleDefault.Url("http://example.com").UrlId("a;b:c")
+	if id, url := s.GetUrl(); id != "abc" || url != "http://example.com" {
+		t.Fatalf("unexpected sanitized id/url: id=%q url=%q", id, url)
+	}
+	if id, _ := StyleDefault.UrlId(";:").GetUrl(); id != "" {
+		t.Fatalf("separator-only id should sanitize to empty: %q", id)
+	}
+}
