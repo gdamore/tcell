@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -197,6 +198,8 @@ const (
 	requestPixelSize  = "\x1b[14t"                    // Text area in pixels, for when the tty does not know it
 	requestPrimaryDA  = "\x1b[c"                      // Request primary device attributes
 	requestExtAttr    = "\x1b[>q"                     // Request extended attribute (emulator name and version)
+	queryFgColor      = "\x1b]10;?\x1b\\"             // Query default foreground color (OSC 10)
+	queryBgColor      = "\x1b]11;?\x1b\\"             // Query default background color (OSC 11)
 	setClipboard      = "\x1b]52;c;%s\x1b\\"          // Clipboard content is base64
 	notifyDesktop9    = "\x1b]9;%[2]s\x1b\\"          // Args are title, body (but OSC 9 only has body)
 	notifyDesktop777  = "\x1b]777;notify;%s;%s\x1b\\" // Most commonly supported
@@ -299,6 +302,8 @@ type tScreen struct {
 	notifyDesktop      string
 	termName           string
 	termVers           string
+	fgColor            atomic.Uint32
+	bgColor            atomic.Uint32
 	term               string // value from $TERM
 	altScreen          bool
 	inlineResize       bool
@@ -598,7 +603,17 @@ func (t *tScreen) filterEvents() chan Event {
 			case <-t.quit:
 				return
 			}
-			switch ev.(type) {
+			switch ev := ev.(type) {
+			case *eventTermColor:
+				// Store directly instead of via initQ so a burst of color
+				// replies cannot fill initQ and displace DA1. Keep the first
+				// reply per code so DefaultColors stays stable after Init.
+				switch ev.Code {
+				case 10:
+					t.fgColor.CompareAndSwap(0, uint32(ev.Color))
+				case 11:
+					t.bgColor.CompareAndSwap(0, uint32(ev.Color))
+				}
 			case *eventTermName, *eventPrimaryAttributes, *eventPrivateMode, *eventKittyKbdMode, *eventXTermKbdMode:
 				select {
 				case t.initQ <- ev:
@@ -1821,6 +1836,10 @@ func (t *tScreen) engageLocked() error {
 					t.Print(queryXTermKbd)
 				}
 			}
+			if !t.legacy {
+				t.Print(queryFgColor)
+				t.Print(queryBgColor)
+			}
 			t.Print(requestExtAttr)
 		}
 		if !t.negotiate {
@@ -2094,6 +2113,10 @@ func (t *tScreen) Terminal() (string, string) {
 	t.Lock()
 	defer t.Unlock()
 	return t.termName, t.termVers
+}
+
+func (t *tScreen) DefaultColors() (color.Color, color.Color) {
+	return color.Color(t.fgColor.Load()), color.Color(t.bgColor.Load())
 }
 
 func (t *tScreen) KeyboardProtocol() KeyProtocol {

@@ -248,6 +248,7 @@ func NewEmulator(be Backend, opts ...EmulatorOpt) Emulator {
 		stopQ:        stopQ,
 		style:        defStyle,
 		defaultStyle: defStyle,
+		saved:        savedCursor{style: defStyle},
 		ansiModes: map[AnsiMode]ModeStatus{
 			AmNewLineMode: ModeOff,
 		},
@@ -697,8 +698,8 @@ func numericParams(str string, minimumLen int) ([]int, error) {
 	return pi, nil
 }
 
-// parseSgrColor grabs either 2 arguments, or 4 arguments for palette or rgb values
-// used with SGR 38 and 48. The arguments must be numbers, and are returned as such.
+// parseSgrColor consumes the color parameters for SGR 38, 48, or 58.
+// Return the remaining SGR parameters even if the color is unsupported.
 func (em *emulator) parseSgrColor(args []string, words []string) (color.Color, []string, error) {
 	if len(args) == 0 {
 		if len(words) == 0 {
@@ -719,7 +720,7 @@ func (em *emulator) parseSgrColor(args []string, words []string) (color.Color, [
 			args = words[:2]
 			words = words[2:]
 		default:
-			return color.None, nil, errors.New("invalid color specification")
+			return color.None, words[1:], errors.New("invalid color specification")
 		}
 	}
 
@@ -730,27 +731,27 @@ func (em *emulator) parseSgrColor(args []string, words []string) (color.Color, [
 			args = args[1:]
 		}
 		if len(args) < 4 || em.be.Colors() <= 256 {
-			return color.None, nil, errors.New("invalid color specification")
+			return color.None, words, errors.New("invalid color specification")
 		}
 		r, re := strconv.Atoi(args[1])
 		g, ge := strconv.Atoi(args[2])
 		b, be := strconv.Atoi(args[3])
 		if re != nil || ge != nil || be != nil || r > 255 || g > 255 || b > 255 || r < 0 || g < 0 || b < 0 {
-			return color.None, nil, errors.New("invalid color specification")
+			return color.None, words, errors.New("invalid color specification")
 		}
 		return color.NewRGBColor(int32(r), int32(g), int32(b)), words, nil
 	case "5": // palette index
 		if len(args) < 2 {
-			return color.None, nil, errors.New("invalid color specification")
+			return color.None, words, errors.New("invalid color specification")
 		}
 		p, e := strconv.Atoi(args[1])
-		if e != nil || p < 0 || p >= em.be.Colors() {
-			return color.None, nil, errors.New("invalid color specification")
+		if e != nil || p < 0 || p > 255 || p >= em.be.Colors() {
+			return color.None, words, errors.New("invalid color specification")
 		}
-		return color.IsValid | color.Color(p&0xff), words, nil
+		return color.IsValid | color.Color(p), words, nil
 	}
 
-	return color.None, nil, errors.New("invalid color specification")
+	return color.None, words, errors.New("invalid color specification")
 }
 
 func (em *emulator) pickColor(c color.Color, def color.Color) (color.Color, bool) {
@@ -790,14 +791,14 @@ func (em *emulator) processSgr(str string) {
 		word := words[0]
 		words = words[1:]
 
-		if word == "" {
-			word = "0"
-		}
 		args := []string(nil)
 		if strings.Contains(word, ":") {
 			args = strings.Split(word, ":")
 			word = args[0]
 			args = args[1:]
+		}
+		if word == "" {
+			word = "0"
 		}
 
 		v, err := strconv.Atoi(word)
@@ -855,10 +856,19 @@ func (em *emulator) processSgr(str string) {
 			if c, ok := em.pickColor(color.Black+color.Color(v-30), em.defaultStyle.Fg()); ok {
 				em.style = em.style.WithFg(c)
 			}
-		case 38:
-			if c, rest, err := em.parseSgrColor(args, words); err == nil {
-				words = rest
+		case 38, 48, 58:
+			var c color.Color
+			c, words, err = em.parseSgrColor(args, words)
+			if err != nil {
+				continue
+			}
+			switch v {
+			case 38:
 				em.style = em.style.WithFg(c)
+			case 48:
+				em.style = em.style.WithBg(c)
+			case 58:
+				em.style = em.style.WithUc(c)
 			}
 		case 39:
 			if c, ok := em.pickColor(color.Reset, em.defaultStyle.Fg()); ok {
@@ -866,11 +876,6 @@ func (em *emulator) processSgr(str string) {
 			}
 		case 40, 41, 42, 43, 44, 45, 46, 47: // simple background colors
 			if c, ok := em.pickColor(color.Black+color.Color(v-40), em.defaultStyle.Bg()); ok {
-				em.style = em.style.WithBg(c)
-			}
-		case 48:
-			if c, rest, err := em.parseSgrColor(args, words); err == nil {
-				words = rest
 				em.style = em.style.WithBg(c)
 			}
 		case 49:
@@ -881,11 +886,6 @@ func (em *emulator) processSgr(str string) {
 			em.style = em.style.WithAttr(em.style.Attr() | Overline)
 		case 55:
 			em.style = em.style.WithAttr(em.style.Attr() &^ Overline)
-		case 58:
-			if c, rest, err := em.parseSgrColor(args, words); err == nil {
-				words = rest
-				em.style = em.style.WithUc(c)
-			}
 		}
 	}
 }
@@ -926,22 +926,16 @@ func (em *emulator) processCursorBackward(str string) {
 // processCursorNextLine implements CNL.
 func (em *emulator) processCursorNextLine(str string) {
 	if pi, err := numericParams(str, 1); err == nil {
-		em.autoWrap = false
 		em.moveDownN(Row(max(1, pi[0])))
-		pos := em.getPosition()
-		pos.X = 0
-		em.setPosition(pos)
+		em.processCarriageReturn()
 	}
 }
 
 // processCursorPreviousLine implements CPL.
 func (em *emulator) processCursorPreviousLine(str string) {
 	if pi, err := numericParams(str, 1); err == nil {
-		em.autoWrap = false
 		em.moveUpN(Row(max(1, pi[0])))
-		pos := em.getPosition()
-		pos.X = 0
-		em.setPosition(pos)
+		em.processCarriageReturn()
 	}
 }
 
@@ -1491,7 +1485,7 @@ func (em *emulator) processCsi(final byte) {
 	// sometimes used to affect function.  (E.g. $ in some cases.)
 	cmd := ""
 	if em.inBuf.Len() > 0 {
-		if b := em.inBuf.Bytes()[0]; b > '9' && b <= '?' {
+		if b := em.inBuf.Bytes()[0]; b >= '<' && b <= '?' {
 			cmd += string(b)
 			em.inBuf.ReadByte()
 		}

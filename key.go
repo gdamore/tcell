@@ -146,6 +146,7 @@ var KeyNames = map[Key]string{
 	KeyCenter:     "Center",
 	KeyPgDn:       "PgDn",
 	KeyPgUp:       "PgUp",
+	KeyHelp:       "Help",
 	KeyClear:      "Clear",
 	KeyExit:       "Exit",
 	KeyCancel:     "Cancel",

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gdamore/tcell/v3/color"
 	"github.com/gdamore/tcell/v3/vt"
 )
 
@@ -634,6 +635,8 @@ func TestSpecialKeys(t *testing.T) {
 		{"Tab", []byte{'\t'}, KeyTab, ModNone, ""},
 		{"NL", []byte{'\n'}, KeyCtrlJ, ModCtrl, ""},
 		{"CR", []byte{'\r'}, KeyEnter, ModNone, ""},
+		{"Esc-CR", []byte{'\x1b', '\r'}, KeyEnter, ModAlt, ""},
+		{"Esc-Esc-CR", []byte{'\x1b', '\x1b', '\r'}, KeyEnter, ModAlt, ""},
 		{"Backspace", []byte{'\b'}, KeyBackspace, ModNone, ""},
 		{"Delete", []byte{'\x7f'}, KeyBackspace, ModNone, ""},
 		{"CSI-A", []byte{'\x1b', '[', 'A'}, KeyUp, ModNone, ""},
@@ -689,6 +692,11 @@ func TestSpecialKeys(t *testing.T) {
 		{"SS3-Keypad-Subtract", []byte{'\x1b', 'O', 'm'}, KeyRune, ModNone, "-"},
 		{"SS3-Keypad-Divide", []byte{'\x1b', 'O', 'o'}, KeyRune, ModNone, "/"},
 		{"SS3-Keypad-Equal", []byte{'\x1b', 'O', 'X'}, KeyRune, ModNone, "="},
+		{"SS3-a", []byte{'\x1b', 'O', 'a'}, KeyUp, ModCtrl, ""}, // rxvt
+		{"SS3-b", []byte{'\x1b', 'O', 'b'}, KeyDown, ModCtrl, ""},
+		{"SS3-c", []byte{'\x1b', 'O', 'c'}, KeyRight, ModCtrl, ""},
+		{"SS3-d", []byte{'\x1b', 'O', 'd'}, KeyLeft, ModCtrl, ""},
+		{"Esc-SS3-d", []byte{'\x1b', '\x1b', 'O', 'd'}, KeyLeft, ModAlt | ModCtrl, ""},
 		// Legacy key reporting normalizes Shift away for printable runes.
 		{"SS3-Keypad-Multiply-Shift", []byte{'\x1b', 'O', '1', ';', '2', 'j'}, KeyRune, ModNone, "*"},
 		{"SS3-Keypad-Multiply-Shift-Short", []byte{'\x1b', 'O', '2', 'j'}, KeyRune, ModNone, "*"},
@@ -1216,6 +1224,37 @@ func TestAdvancedKittyKeyMetadata(t *testing.T) {
 	}
 }
 
+func TestAdvancedKittyHyperAndMetaKeys(t *testing.T) {
+	cases := []struct {
+		seq     string
+		wantKey Key
+		wantMod ModMask
+		pressed bool
+	}{
+		{"\x1b[57445;17u", KeyHyper, ModLHyper, true},   // LEFT_HYPER press
+		{"\x1b[57445;1:3u", KeyHyper, ModLHyper, false}, // LEFT_HYPER release
+		{"\x1b[57451;17u", KeyHyper, ModRHyper, true},   // RIGHT_HYPER press
+		{"\x1b[57446;33u", KeyMeta, ModLMeta, true},     // LEFT_META press
+		{"\x1b[57452;33u", KeyMeta, ModRMeta, true},     // RIGHT_META press
+	}
+	for _, tt := range cases {
+		evch := make(chan Event, 10)
+		ip := newInputParser(evch)
+		ip.advanced = true
+
+		ip.ScanUTF8([]byte(tt.seq))
+
+		got := nextKey(evch)
+		if got == nil {
+			t.Fatalf("%q: expected key event", tt.seq)
+		}
+		if got.Key() != tt.wantKey || got.Str() != "" || got.Modifiers()&tt.wantMod != tt.wantMod || got.Pressed() != tt.pressed {
+			t.Fatalf("%q: got key=%v str=%q mod=%v pressed=%v, want key=%v mod=%v pressed=%v",
+				tt.seq, got.Key(), got.Str(), got.Modifiers(), got.Pressed(), tt.wantKey, tt.wantMod, tt.pressed)
+		}
+	}
+}
+
 func TestAdvancedKittyParameterParseErrorKeepsSubparametersAligned(t *testing.T) {
 	evch := make(chan Event, 10)
 	ip := newInputParser(evch)
@@ -1474,6 +1513,10 @@ func TestAdvancedModifierHelpers(t *testing.T) {
 		57449: ModRAlt,
 		57444: ModLMeta,
 		57450: ModRMeta,
+		57445: ModLHyper,
+		57451: ModRHyper,
+		57446: ModLMeta,
+		57452: ModRMeta,
 	}
 	for code, want := range kittyCases {
 		if got := kittyModifierKey(code); got != want {
@@ -1568,6 +1611,31 @@ func TestLegacyAltNKeepsNextKey(t *testing.T) {
 	ip.ScanUTF8([]byte("\x1bNx"))
 	if len(evch) != 0 {
 		t.Fatalf("kitty protocol: ESC N x posted %d events, want none", len(evch))
+	}
+}
+
+// TestLegacyAltNonASCII verifies that ESC followed by a non-ASCII character is
+// reported with Alt, and that Alt does not stick to the next key.
+func TestLegacyAltNonASCII(t *testing.T) {
+	for _, str := range []string{"é", "ö", "ж", "你", "😀"} {
+		t.Run(str, func(t *testing.T) {
+			evch := make(chan Event, 10)
+			ip := newInputParser(evch)
+			ip.ScanUTF8([]byte("\x1b" + str + str))
+
+			for _, mod := range []ModMask{ModAlt, ModNone} {
+				if len(evch) == 0 {
+					t.Fatalf("missing key event, want %q with modifiers %v", str, mod)
+				}
+				kev, ok := (<-evch).(*EventKey)
+				if !ok || kev.Key() != KeyRune || kev.Str() != str || kev.Modifiers() != mod {
+					t.Fatalf("got %v, want %q with modifiers %v", kev, str, mod)
+				}
+			}
+			if len(evch) != 0 {
+				t.Fatalf("%d unexpected events", len(evch))
+			}
+		})
 	}
 }
 
@@ -1822,5 +1890,114 @@ func TestInputWindowSizeReportNested(t *testing.T) {
 	case ev := <-evch:
 		t.Errorf("Expected one resize event, got another %T", ev)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestC1StringTerminator(t *testing.T) {
+	scan := func(t *testing.T, seq string, maxLen int) Event {
+		t.Helper()
+		evch := make(chan Event, 4)
+		ip := newInputParser(evch)
+		if maxLen > 0 {
+			ip.controlStringMax = maxLen
+		}
+		ip.ScanUTF8([]byte(seq))
+		select {
+		case ev := <-evch:
+			return ev
+		case <-time.After(100 * time.Millisecond):
+			t.Fatalf("timeout waiting for event from %q", seq)
+			return nil
+		}
+	}
+
+	// OSC 52 with 7-bit and 8-bit introducers, XDA, and over-limit recovery.
+	for _, seq := range []string{"\x1b]52;c;aGVsbG8=\x9c", "\x9d52;c;aGVsbG8=\x9c"} {
+		ev := scan(t, seq, 0)
+		cb, ok := ev.(*EventClipboard)
+		if !ok || string(cb.Data()) != "hello" {
+			t.Errorf("%q: got %T %v, want *EventClipboard(hello)", seq, ev, ev)
+		}
+	}
+
+	ev := scan(t, "\x1bP>|testterm(1.2.3)\x9c", 0)
+	if tn, ok := ev.(*eventTermName); !ok || tn.Name != "testterm" || tn.Version != "1.2.3" {
+		t.Errorf("XDA: got %T %+v, want testterm(1.2.3)", ev, ev)
+	}
+
+	ev = scan(t, "\x1b]123456\x9ca", 4)
+	if kev, ok := ev.(*EventKey); !ok || kev.Key() != KeyRune || kev.Str() != "a" {
+		t.Errorf("over-limit OSC: got %T %v, want key 'a'", ev, ev)
+	}
+
+	// Ignored control strings must return to istInit before the trailing DA1.
+	for _, seq := range []string{"\x1b^data\x9c", "\x1b_data\x9c", "\x1bXdata\x9c", "\x1bPdata\x9c", "\x1b]junk\x9c"} {
+		if ev := scan(t, seq+"\x1b[?6c", 0); ev != nil {
+			if _, ok := ev.(*eventPrimaryAttributes); !ok {
+				t.Errorf("%q: got %T before DA1", seq, ev)
+			}
+		}
+	}
+}
+
+// TestOscTerminalColors checks OSC 10 (terminal default foreground) and
+// OSC 11 (terminal default background) color reply parsing.
+func TestOscTerminalColors(t *testing.T) {
+	scan := func(t *testing.T, seq string) Event {
+		t.Helper()
+		evch := make(chan Event, 4)
+		ip := newInputParser(evch)
+		ip.ScanUTF8([]byte(seq))
+		select {
+		case ev := <-evch:
+			return ev
+		case <-time.After(100 * time.Millisecond):
+			t.Fatalf("timeout waiting for event from %q", seq)
+			return nil
+		}
+	}
+
+	valid := []struct {
+		seq  string
+		code int
+		want color.Color
+	}{
+		{"\x1b]10;rgb:ffff/ffff/ffff\x1b\\", 10, color.NewRGBColor(0xff, 0xff, 0xff)},       // ST, 16-bit
+		{"\x1b]11;rgb:2828/2828/2828\x07", 11, color.NewRGBColor(0x28, 0x28, 0x28)},         // BEL, 16-bit
+		{"\x1b]11;rgb:0000/0000/0000\x1b\\", 11, color.NewRGBColor(0, 0, 0)},                // pure black (valid, not color.Default)
+		{"\x1b]11;rgb:f/8/0\x1b\\", 11, color.NewRGBColor(0xff, 0x88, 0x00)},                // 1-digit components
+		{"\x1b]10;rgb:12/ab/cd\x1b\\", 10, color.NewRGBColor(0x12, 0xab, 0xcd)},             // 2-digit components
+		{"\x1b]11;rgb:fff/800/000\x1b\\", 11, color.NewRGBColor(0xff, 0x80, 0x00)},          // 3-digit components
+		{"\x1b]11;rgb:f/80/fff\x1b\\", 11, color.NewRGBColor(0xff, 0x80, 0xff)},             // mixed digit widths
+		{"\x1b]11;rgba:1010/2020/3030/ffff\x1b\\", 11, color.NewRGBColor(0x10, 0x20, 0x30)}, // rgba prefix
+		{"\x1b]10;RGB:AABB/CCDD/EEFF\x1b\\", 10, color.NewRGBColor(0xaa, 0xcc, 0xee)},       // uppercase RGB/hex
+		{"\x1b]11;RGBA:00/7F/FF/FF\x07", 11, color.NewRGBColor(0x00, 0x7f, 0xff)},           // uppercase RGBA, BEL
+		{"\x9d11;rgb:1111/2222/3333\x9c", 11, color.NewRGBColor(0x11, 0x22, 0x33)},          // 8-bit C1 intro and ST
+	}
+	for _, tt := range valid {
+		ev := scan(t, tt.seq)
+		tc, ok := ev.(*eventTermColor)
+		if !ok || tc.Code != tt.code || tc.Color != tt.want || !tc.Color.Valid() || !tc.Color.IsRGB() {
+			t.Errorf("%q: got %T %+v, want code=%d color=%v", tt.seq, ev, ev, tt.code, tt.want)
+		}
+	}
+
+	invalid := []string{
+		"\x1b]10;\x1b\\",                    // empty payload
+		"\x1b]11;rgb:12/34\x1b\\",           // missing blue component
+		"\x1b]11;rgb:12/34/56/78\x1b\\",     // unexpected alpha on rgb:
+		"\x1b]11;rgba:12/34/56\x1b\\",       // missing alpha on rgba:
+		"\x1b]11;rgba:12/34/56/zz\x1b\\",    // non-hex alpha
+		"\x1b]11;rgb:12345/0000/0000\x1b\\", // >4 hex digits
+		"\x1b]11;rgb:/00/00\x1b\\",          // empty component
+		"\x1b]11;rgb:gg/00/00\x1b\\",        // non-hex digit
+		"\x1b]11;#282828\x1b\\",             // unsupported #rrggbb form
+	}
+	for _, seq := range invalid {
+		if ev := scan(t, seq+"\x1b[?6c"); ev != nil {
+			if _, ok := ev.(*eventPrimaryAttributes); !ok {
+				t.Errorf("%q: got unexpected %T before DA1", seq, ev)
+			}
+		}
 	}
 }

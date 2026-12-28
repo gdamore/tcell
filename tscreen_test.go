@@ -25,6 +25,7 @@ import (
 	"time"
 
 	gencoding "github.com/gdamore/encoding"
+	"github.com/gdamore/tcell/v3/color"
 	"github.com/gdamore/tcell/v3/tty"
 	"github.com/gdamore/tcell/v3/vt"
 	"golang.org/x/text/encoding"
@@ -1233,6 +1234,8 @@ func TestStProfileSkipsUnsupportedOperations(t *testing.T) {
 		vt.PmWin32Input.Query(),
 		queryKittyKbd,
 		queryXTermKbd,
+		queryFgColor,
+		queryBgColor,
 		requestExtAttr,
 		// st does not implement pixel-precision (SGR-pixel) mouse
 		// reporting, so neither the enable nor the disable sequence for
@@ -1301,6 +1304,8 @@ func TestAppleTerminalProfileSkipsStartupQueries(t *testing.T) {
 		vt.PmWin32Input.Query(),
 		queryKittyKbd,
 		queryXTermKbd,
+		queryFgColor,
+		queryBgColor,
 		requestExtAttr,
 	} {
 		if strings.Contains(out, seq) {
@@ -1523,6 +1528,8 @@ func TestNegotiationDisabledSkipsStartupQueries(t *testing.T) {
 		vt.PmWin32Input.Query(),
 		queryKittyKbd,
 		queryXTermKbd,
+		queryFgColor,
+		queryBgColor,
 		requestExtAttr,
 		requestPrimaryDA,
 	} {
@@ -1756,13 +1763,15 @@ func TestShowNotificationStripsOSCControls(t *testing.T) {
 
 func TestExtendedSequencesOnlyForModernTerminals(t *testing.T) {
 	extendedSequences := []string{
-		"\x1b[22;2t",    // save title
-		"\x1b[23;2t",    // restore title
-		"\x1b]2;",       // set title
-		"\x1b[8;10;40t", // set window size
-		"\x1b]777;",     // desktop notification
-		"\x1b]12;",      // cursor color
-		"\x1b]8;",       // hyperlink
+		"\x1b[22;2t",      // save title
+		"\x1b[23;2t",      // restore title
+		"\x1b]2;",         // set title
+		"\x1b[8;10;40t",   // set window size
+		"\x1b]777;",       // desktop notification
+		"\x1b]10;?\x1b\\", // foreground color
+		"\x1b]11;?\x1b\\", // background color
+		"\x1b]12;",        // cursor color
+		"\x1b]8;",         // hyperlink
 	}
 
 	for _, tc := range []struct {
@@ -2255,4 +2264,95 @@ func TestMouseDisabledPreventsNativeConsoleMouse(t *testing.T) {
 	if fm.started != 0 {
 		t.Fatalf("native console mouse started despite TCELL_MOUSE=disable")
 	}
+}
+
+type colorReplyTty struct {
+	vt.MockTerm
+	fgReply, bgReply string
+}
+
+func (t *colorReplyTty) Write(b []byte) (int, error) {
+	if t.fgReply != "" && bytes.Contains(b, []byte(queryFgColor)) {
+		t.SendRaw([]byte(t.fgReply))
+	}
+	if t.bgReply != "" && bytes.Contains(b, []byte(queryBgColor)) {
+		t.SendRaw([]byte(t.bgReply))
+	}
+	return t.MockTerm.Write(b)
+}
+
+func TestTerminalColors(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("TCELL_NEGOTIATE", "")
+
+	tests := []struct {
+		name             string
+		fgReply, bgReply string
+		wantFg, wantBg   color.Color
+	}{
+		{"BothST", "\x1b]10;rgb:e5e5/e5e5/e5e5\x1b\\", "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\", color.NewRGBColor(0xe5, 0xe5, 0xe5), color.NewRGBColor(0x1e, 0x1e, 0x2e)},
+		{"BothBEL", "\x1b]10;rgb:ffff/ffff/ffff\x07", "\x1b]11;rgb:0000/0000/0000\x07", color.NewRGBColor(0xff, 0xff, 0xff), color.NewRGBColor(0, 0, 0)},
+		{"BackgroundOnly", "", "\x1b]11;rgb:2828/2828/2828\x1b\\", color.Default, color.NewRGBColor(0x28, 0x28, 0x28)},
+		{"Unsupported", "", "", color.Default, color.Default},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tty := &colorReplyTty{
+				MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}),
+				fgReply:  tt.fgReply,
+				bgReply:  tt.bgReply,
+			}
+			s, err := NewTerminfoScreenFromTty(tty, OptAltScreen(false))
+			if err != nil {
+				t.Fatalf("NewTerminfoScreenFromTty: %v", err)
+			}
+			start := time.Now()
+			if err := s.Init(); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+			defer s.Fini()
+
+			if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+				t.Fatalf("Init took %v, expected prompt return via DA1", elapsed)
+			}
+			dc, ok := s.(DefaultColorer)
+			if !ok {
+				t.Fatalf("%T does not implement DefaultColorer", s)
+			}
+			if fg, bg := dc.DefaultColors(); fg != tt.wantFg || bg != tt.wantBg {
+				t.Fatalf("DefaultColors() = (%v, %v), want (%v, %v)", fg, bg, tt.wantFg, tt.wantBg)
+			}
+		})
+	}
+
+	// Late OSC 11 replies arriving after Init must not leak into EventQ.
+	t.Run("LateReplyIgnored", func(t *testing.T) {
+		mt := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})
+		s, err := NewTerminfoScreenFromTty(mt, OptAltScreen(false))
+		if err != nil {
+			t.Fatalf("NewTerminfoScreenFromTty: %v", err)
+		}
+		if err := s.Init(); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		defer s.Fini()
+
+		mt.SendRaw([]byte("\x1b]11;rgb:1212/3434/5656\x1b\\a"))
+		timeout := time.After(time.Second)
+		for {
+			select {
+			case ev := <-s.EventQ():
+				if _, ok := ev.(*EventResize); ok {
+					continue
+				}
+				if kev, ok := ev.(*EventKey); !ok || kev.Key() != KeyRune || kev.Str() != "a" {
+					t.Fatalf("got %T %v, want key 'a'", ev, ev)
+				}
+				return
+			case <-timeout:
+				t.Fatal("timeout waiting for key after late OSC 11 reply")
+			}
+		}
+	})
 }
