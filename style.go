@@ -262,7 +262,14 @@ func (s Style) Url(url string) Style {
 func (s Style) UrlId(id string) Style {
 	s2 := s
 	s2.url = &urlInfo{}
-	if id = stripOSCControlsIfNeeded(id); id != "" {
+	// ';' and ':' are OSC 8 parameter separators: left in an id they would
+	// let it inject extra parameters or replace the URI, so strip them
+	// along with the control characters.
+	id = stripOSCControlsIfNeeded(id)
+	if strings.ContainsAny(id, ";:") {
+		id = strings.NewReplacer(";", "", ":", "").Replace(id)
+	}
+	if id != "" {
 		s2.url.id = "id=" + id
 	}
 	if s.url != nil {
