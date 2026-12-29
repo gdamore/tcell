@@ -1069,6 +1069,29 @@ func TestCUFv2(t *testing.T) {
 	CheckContent(t, term, 7, 0, "")
 }
 
+// HT and CHT stop at the right margin unless the cursor is already past it.
+func TestForwardTabMargins(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 20, Y: 4})
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	WriteF(t, term, "\033[?69h\033[3;12s") // margins at columns 3 and 12
+	WriteF(t, term, "\033[2;4H\t")
+	CheckPos(t, term, 8, 1)
+	WriteF(t, term, "\t")
+	CheckPos(t, term, 11, 1)
+	WriteF(t, term, "\033[2;4H\033[3I") // repeated tabs stay at the margin
+	CheckPos(t, term, 11, 1)
+	WriteF(t, term, "\033[2;14H\t") // already past the margin
+	CheckPos(t, term, 16, 1)
+
+	WriteF(t, term, "\033[3g\033[2;15H\033H") // only stop at column 15
+	WriteF(t, term, "\033[2;4H\t")
+	CheckPos(t, term, 11, 1)
+	WriteF(t, term, "\033[3g\033[2;4H\033[I") // no stops
+	CheckPos(t, term, 11, 1)
+}
+
 // TestAutoWrapMargins - auto-wrap inside left/right margins wraps at the right margin
 // to the left margin of the next line, scrolling the region at the bottom margin
 func TestAutoWrapMargins(t *testing.T) {
