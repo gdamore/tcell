@@ -1486,6 +1486,9 @@ func (t *tScreen) scanInput(buf *bytes.Buffer) {
 		if e == transform.ErrShortSrc {
 			return
 		}
+		if e == encoding.ErrInvalidUTF8 {
+			_ = buf.Next(1) // the invalid byte, which the decoder never consumes
+		}
 	}
 }
 

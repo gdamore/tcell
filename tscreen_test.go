@@ -2356,3 +2356,34 @@ func TestTerminalColors(t *testing.T) {
 		}
 	})
 }
+
+func TestInvalidUTF8Input(t *testing.T) {
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	mt := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})
+	s, err := NewTerminfoScreenFromTty(mt)
+	if err != nil {
+		t.Fatalf("failed to get mock screen: %v", err)
+	}
+	if err := s.Init(); err != nil {
+		t.Fatalf("failed to initialize: %v", err)
+	}
+
+	for _, step := range []struct{ input, want string }{
+		{"caf\xe9 ", "caf "},       // a Latin-1 byte
+		{"\xe2\x82x\xe2\x82", "x"}, // a rune without its last byte, then the start of a rune
+		{"\xac", "€"},              // the rest of that rune, sent after x has arrived
+	} {
+		mt.SendRaw([]byte(step.input))
+		for got := ""; got != step.want; {
+			select {
+			case ev := <-s.EventQ():
+				if key, ok := ev.(*EventKey); ok {
+					got += key.Str()
+				}
+			case <-time.After(time.Second):
+				t.Fatalf("input %q: got %q, want %q", step.input, got, step.want)
+			}
+		}
+	}
+	s.Fini()
+}
