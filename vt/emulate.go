@@ -1112,6 +1112,7 @@ func (em *emulator) processVerticalMargins(str string) {
 		if bot > top {
 			em.topMargin = top
 			em.botMargin = bot
+			em.autoWrap = false
 			em.setPosition(Coord{X: 0, Y: 0})
 		}
 	}
@@ -1142,6 +1143,7 @@ func (em *emulator) processHorizontalMargins(str string) {
 		if rm > lm {
 			em.rtMargin = rm
 			em.ltMargin = lm
+			em.autoWrap = false
 			em.setPosition(Coord{X: 0, Y: 0})
 		}
 	}
@@ -1185,6 +1187,7 @@ func (em *emulator) processLineFeed() {
 // left and right margins), in which case it scrolls down.
 func (em *emulator) processReverseIndex() {
 	pos := em.getPosition()
+	em.autoWrap = false
 	if pos.Y == em.topMargin && em.ltMargin <= pos.X && pos.X <= em.rtMargin {
 		em.scrollDown()
 	} else {
