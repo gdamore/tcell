@@ -976,6 +976,26 @@ func TestResize(t *testing.T) {
 	}
 }
 
+func TestResizeClipsWideCharacter(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 3, Y: 2})
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	WriteF(t, term, "a界\r\n宽b")
+	term.SetSize(Coord{X: 2, Y: 2})
+	if c := term.GetCell(Coord{X: 1, Y: 0}); c.C != "" || c.W != 0 {
+		t.Errorf("clipped cell = (%q, %d), want empty", c.C, c.W)
+	}
+	if c := term.GetCell(Coord{X: 0, Y: 1}); c.C != "宽" || c.W != 2 {
+		t.Errorf("intact cell = (%q, %d), want (宽, 2)", c.C, c.W)
+	}
+
+	term.SetSize(Coord{X: 3, Y: 2})
+	if c := term.GetCell(Coord{X: 1, Y: 0}); c.C != "" || c.W != 0 {
+		t.Errorf("clipped character reappeared after growing: (%q, %d)", c.C, c.W)
+	}
+}
+
 // TestCSISetSize tests that CSI 8;h;wt updates mock terminal size.
 func TestCSISetSize(t *testing.T) {
 	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})

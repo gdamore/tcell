@@ -487,6 +487,13 @@ func (mb *mockBackend) checkSize() {
 		for x := range min(nx, ox) {
 			cells[y*nx+x] = old[y*ox+x]
 		}
+		// If shrinking cut a wide character in half, keep only its style.
+		if nx > 0 && nx < ox {
+			if last := &cells[y*nx+nx-1]; last.W == 2 {
+				last.C = ""
+				last.W = 0
+			}
+		}
 	}
 	mb.cells = cells
 	mb.size = size
