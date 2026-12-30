@@ -1865,12 +1865,28 @@ func (em *emulator) blit(src, dst, dim Coord) {
 	}
 }
 
+// Clear both halves of wide glyphs split by a vertical scroll boundary
+// before the blit can move one half to a different row.
+func (em *emulator) clearSplitGlyphs() {
+	if em.ltMargin == 0 && em.rtMargin == em.size.X-1 {
+		return
+	}
+	for y := em.topMargin; y <= em.botMargin; y++ {
+		for _, x := range [...]Col{em.ltMargin - 1, em.rtMargin} {
+			if x >= 0 && x+1 < em.size.X && em.cells[em.index(Coord{X: x, Y: y})].W > 1 {
+				em.eraseCell(Coord{X: x, Y: y})
+				em.eraseCell(Coord{X: x + 1, Y: y})
+			}
+		}
+	}
+}
+
 func (em *emulator) scrollUp() {
 	dim := Coord{X: em.rtMargin - em.ltMargin + 1, Y: em.botMargin - em.topMargin}
 	src := Coord{X: em.ltMargin, Y: em.topMargin + 1}
 	dst := Coord{X: em.ltMargin, Y: em.topMargin}
 
-	// TODO: deal with wide characters broken across the margin
+	em.clearSplitGlyphs()
 	pos := em.pos
 	em.blit(src, dst, dim)
 	bot := Coord{X: em.ltMargin, Y: em.botMargin}
@@ -1882,6 +1898,7 @@ func (em *emulator) scrollUp() {
 }
 
 func (em *emulator) scrollDown() {
+	em.clearSplitGlyphs()
 	dim := Coord{X: em.rtMargin - em.ltMargin + 1, Y: em.botMargin - em.topMargin}
 	src := Coord{X: em.ltMargin, Y: em.topMargin}
 	dst := Coord{X: em.ltMargin, Y: em.topMargin + 1}
