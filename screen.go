@@ -272,16 +272,6 @@ type Screen interface {
 	Terminal() (string, string)
 }
 
-// DefaultColorer is an optional interface that a Screen may implement to report
-// the terminal's default foreground and background colors (queried via OSC 10 and
-// OSC 11 during startup negotiation).
-type DefaultColorer interface {
-	// DefaultColors returns the terminal's default foreground and background
-	// colors if known.  If either color is unknown, color.Default is returned
-	// in its place.
-	DefaultColors() (fg, bg color.Color)
-}
-
 var overrideScreen chan Screen
 var overrideOnce sync.Once
 
@@ -384,6 +374,7 @@ type screenImpl interface {
 	ShowNotification(string, string)
 	KeyboardProtocol() KeyProtocol
 	Terminal() (string, string)
+	ColorScheme() ColorScheme
 	DefaultColors() (color.Color, color.Color)
 
 	// Following methods are not part of the Screen api, but are used for interaction with
@@ -413,7 +404,7 @@ type baseScreen struct {
 	contentCache map[string]string
 }
 
-var _ DefaultColorer = (*baseScreen)(nil)
+var _ ColorSchemer = (*baseScreen)(nil)
 
 func (b *baseScreen) Put(x int, y int, str string, style Style) (remain string, width int) {
 	cells := b.GetCells()

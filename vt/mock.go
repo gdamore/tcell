@@ -147,6 +147,12 @@ func (mt *mockTerm) FocusEvent(focused bool) {
 	mt.em.FocusEvent(focused)
 }
 
+// SetColorScheme implements MockTerm.SetColorScheme.
+func (mt *mockTerm) SetColorScheme(dark bool, fg, bg color.Color) {
+	mt.mb.SetColorScheme(dark, fg, bg)
+	mt.em.ColorSchemeEvent()
+}
+
 // GetTitle returns the current window title.
 func (mt *mockTerm) GetTitle() string {
 	return mt.mb.GetTitle()
@@ -219,6 +225,10 @@ type MockTerm interface {
 	// Inject a focus event.
 	FocusEvent(bool)
 
+	// SetColorScheme changes the terminal's color scheme and default foreground
+	// and background colors, sending a DSR 997 report if mode 2031 is enabled.
+	SetColorScheme(dark bool, fg, bg color.Color)
+
 	// GetTitle obtains the current window title.
 	GetTitle() string
 
@@ -242,6 +252,11 @@ type noMockBlit struct {
 	Blit struct{} // prevents use as Blitter
 }
 
+type noMockColorScheme struct {
+	MockBackend
+	DarkScheme struct{} // prevents use as ColorScheme
+}
+
 // NewMockTerm gives a mock terminal emulator.
 func NewMockTerm(opts ...MockOpt) MockTerm {
 	mt := &mockTerm{}
@@ -252,6 +267,8 @@ func NewMockTerm(opts ...MockOpt) MockTerm {
 		switch o.(type) {
 		case MockOptNoBlit:
 			be = &noMockBlit{be, struct{}{}}
+		case MockOptNoColorScheme:
+			be = &noMockColorScheme{be, struct{}{}}
 		case MockOpt8BitControls:
 			emOpts = append(emOpts, EmulatorOpt8BitControls{})
 		}
@@ -290,6 +307,9 @@ type MockBackend interface {
 	// GetClipboard returns the clipboard (copy buffer).
 	GetClipboard() []byte
 
+	// SetColorScheme sets the color scheme and default foreground and background colors.
+	SetColorScheme(dark bool, fg, bg color.Color)
+
 	// IsAdvancedKeyboard returns true, as we always support the full keyboard protocol.
 	IsAdvancedKeyboard() bool
 }
@@ -313,6 +333,7 @@ type mockBackend struct {
 	title        string
 	clipboard    []byte
 	cursor       CursorStyle
+	light        bool // true for light color scheme (default is dark)
 	lock         sync.Mutex
 }
 
@@ -631,6 +652,35 @@ func (mb *mockBackend) GetClipboard() []byte {
 	return mb.clipboard
 }
 
+// ForegroundColor implements ColorScheme.
+func (mb *mockBackend) ForegroundColor() color.Color {
+	mb.lock.Lock()
+	defer mb.lock.Unlock()
+	return mb.defaultStyle.Fg()
+}
+
+// BackgroundColor implements ColorScheme.
+func (mb *mockBackend) BackgroundColor() color.Color {
+	mb.lock.Lock()
+	defer mb.lock.Unlock()
+	return mb.defaultStyle.Bg()
+}
+
+// DarkScheme implements ColorScheme.
+func (mb *mockBackend) DarkScheme() bool {
+	mb.lock.Lock()
+	defer mb.lock.Unlock()
+	return !mb.light
+}
+
+// SetColorScheme sets the color scheme and default foreground and background colors.
+func (mb *mockBackend) SetColorScheme(dark bool, fg, bg color.Color) {
+	mb.lock.Lock()
+	defer mb.lock.Unlock()
+	mb.light = !dark
+	mb.defaultStyle = mb.defaultStyle.WithFg(fg).WithBg(bg)
+}
+
 // IsAdvancedKeyboard returns true - we always implement
 // the raw keyboard protocol.
 func (mb *mockBackend) IsAdvancedKeyboard() bool { return true }
@@ -653,6 +703,11 @@ func (o MockOptColors) SetMockOpt(mb *mockBackend) { mb.colors = int(o) }
 type MockOptNoBlit struct{}
 
 func (MockOptNoBlit) SetMockOpt(mb *mockBackend) {}
+
+// MockOptNoColorScheme suppresses the ColorScheme interface.
+type MockOptNoColorScheme struct{}
+
+func (MockOptNoColorScheme) SetMockOpt(mb *mockBackend) {}
 
 // MockOpt8BitControls enables raw 8-bit and UTF-8 encoded C1 controls in the
 // emulator. The default is to accept only 7-bit ESC-prefixed controls.
