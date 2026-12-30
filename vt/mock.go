@@ -225,8 +225,9 @@ type MockTerm interface {
 	// Inject a focus event.
 	FocusEvent(bool)
 
-	// SetColorScheme changes the terminal's color scheme and default foreground
-	// and background colors, sending a DSR 997 report if mode 2031 is enabled.
+	// SetColorScheme changes the terminal's reported color scheme and default
+	// foreground and background colors (for DSR 996/997 and OSC 10/11 queries),
+	// sending a DSR 997 report if mode 2031 is enabled.
 	SetColorScheme(dark bool, fg, bg color.Color)
 
 	// GetTitle obtains the current window title.
@@ -247,31 +248,53 @@ type MockTerm interface {
 	SetLayout(*Layout)
 }
 
-type noMockBlit struct {
+type mockBackendCaps interface {
 	MockBackend
-	Blit struct{} // prevents use as Blitter
+	Beeper
+	Resizer
+	Titler
+	Mouser
+}
+
+type noMockBlit struct {
+	mockBackendCaps
+	ColorScheme
 }
 
 type noMockColorScheme struct {
-	MockBackend
-	DarkScheme struct{} // prevents use as ColorScheme
+	mockBackendCaps
+	Blitter
+}
+
+type noMockBlitNoColorScheme struct {
+	mockBackendCaps
 }
 
 // NewMockTerm gives a mock terminal emulator.
 func NewMockTerm(opts ...MockOpt) MockTerm {
 	mt := &mockTerm{}
-	mt.mb = NewMockBackend(opts...)
-	var be MockBackend = mt.mb
+	mb := newMockBackend(opts...)
+	mt.mb = mb
+	var noBlit, noColorScheme bool
 	emOpts := []EmulatorOpt{}
 	for _, o := range opts {
 		switch o.(type) {
 		case MockOptNoBlit:
-			be = &noMockBlit{be, struct{}{}}
+			noBlit = true
 		case MockOptNoColorScheme:
-			be = &noMockColorScheme{be, struct{}{}}
+			noColorScheme = true
 		case MockOpt8BitControls:
 			emOpts = append(emOpts, EmulatorOpt8BitControls{})
 		}
+	}
+	var be Backend = mb
+	switch {
+	case noBlit && noColorScheme:
+		be = &noMockBlitNoColorScheme{mb}
+	case noBlit:
+		be = &noMockBlit{mb, mb}
+	case noColorScheme:
+		be = &noMockColorScheme{mb, mb}
 	}
 	mt.em = NewEmulator(be, emOpts...)
 	mt.em.SetId("TCellMock", "1.0")
@@ -307,7 +330,8 @@ type MockBackend interface {
 	// GetClipboard returns the clipboard (copy buffer).
 	GetClipboard() []byte
 
-	// SetColorScheme sets the color scheme and default foreground and background colors.
+	// SetColorScheme sets the reported color scheme and default foreground and
+	// background colors for DSR 996/997 and OSC 10/11 queries.
 	SetColorScheme(dark bool, fg, bg color.Color)
 
 	// IsAdvancedKeyboard returns true, as we always support the full keyboard protocol.
@@ -673,7 +697,8 @@ func (mb *mockBackend) DarkScheme() bool {
 	return !mb.light
 }
 
-// SetColorScheme sets the color scheme and default foreground and background colors.
+// SetColorScheme sets the reported color scheme and default foreground and
+// background colors for DSR 996/997 and OSC 10/11 queries.
 func (mb *mockBackend) SetColorScheme(dark bool, fg, bg color.Color) {
 	mb.lock.Lock()
 	defer mb.lock.Unlock()
@@ -718,6 +743,10 @@ func (MockOpt8BitControls) SetMockOpt(mb *mockBackend) {}
 // NewMockBackend returns a MockBackend modified by the given options.
 // The default is a fully featured 256-color backend with initial size 80x24.
 func NewMockBackend(options ...MockOpt) MockBackend {
+	return newMockBackend(options...)
+}
+
+func newMockBackend(options ...MockOpt) *mockBackend {
 	mb := &mockBackend{
 		size:         Coord{X: 80, Y: 24},
 		colors:       256,

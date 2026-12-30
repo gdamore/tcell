@@ -1790,3 +1790,42 @@ func TestCSIOmittedLeadingParam(t *testing.T) {
 		CheckContent(t, term, 0, 1, "5")
 	})
 }
+
+func TestMockOptCapabilityIsolation(t *testing.T) {
+	t.Run("NoColorSchemePreservesBellAndTitle", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 10, Y: 5}, vt.MockOptNoColorScheme{})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x07\x1b]2;hello\x1b\\\x1b[?996n\x1b[c")
+		VerifyF(t, term.Bells() == 1, "bells = %d, want 1", term.Bells())
+		VerifyF(t, term.GetTitle() == "hello", "title = %q, want %q", term.GetTitle(), "hello")
+		resp := ReadF(t, term)
+		VerifyF(t, !strings.Contains(resp, "?997;"), "unexpected DSR 997 reply: %q", resp)
+		VerifyF(t, strings.Contains(resp, "\x1b[?"), "missing DA1 reply: %q", resp)
+	})
+
+	t.Run("NoBlitPreservesColorSchemeBellAndTitle", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 10, Y: 5}, vt.MockOptNoBlit{})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x07\x1b]2;world\x1b\\\x1b[?996n")
+		VerifyF(t, term.Bells() == 1, "bells = %d, want 1", term.Bells())
+		VerifyF(t, term.GetTitle() == "world", "title = %q, want %q", term.GetTitle(), "world")
+		resp := ReadF(t, term)
+		VerifyF(t, resp == "\x1b[?997;1n", "DSR 996 reply = %q, want %q", resp, "\x1b[?997;1n")
+	})
+
+	t.Run("NoBlitAndNoColorSchemePreservesBellAndTitle", func(t *testing.T) {
+		term := vt.NewMockTerm(vt.MockOptSize{X: 10, Y: 5}, vt.MockOptNoBlit{}, vt.MockOptNoColorScheme{})
+		defer MustClose(t, term)
+		MustStart(t, term)
+
+		WriteF(t, term, "\x07\x1b]2;both\x1b\\\x1b[?996n\x1b[c")
+		VerifyF(t, term.Bells() == 1, "bells = %d, want 1", term.Bells())
+		VerifyF(t, term.GetTitle() == "both", "title = %q, want %q", term.GetTitle(), "both")
+		resp := ReadF(t, term)
+		VerifyF(t, !strings.Contains(resp, "?997;"), "unexpected DSR 997 reply: %q", resp)
+	})
+}

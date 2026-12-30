@@ -148,18 +148,40 @@ func TestColorSchemeSuspendResume(t *testing.T) {
 		t.Fatalf("Suspend did not disable PmColorSchemeReports")
 	}
 
-	// Changing scheme while suspended should not emit an event.
-	tty.SetColorScheme(false, color.NewRGBColor(0x11, 0x11, 0x11), color.NewRGBColor(0xee, 0xee, 0xee))
+	// Changing scheme while suspended should not emit an event until Resume.
+	lightFg := color.NewRGBColor(0x11, 0x11, 0x11)
+	lightBg := color.NewRGBColor(0xee, 0xee, 0xee)
+	tty.SetColorScheme(false, lightFg, lightBg)
 	assertNoColorSchemeEvent(t, s, 50*time.Millisecond)
 
 	if err := s.Resume(); err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
+	ev := waitColorSchemeEvent(t, s)
+	if ev.Scheme != ColorSchemeLight || ev.Fg != lightFg || ev.Bg != lightBg {
+		t.Fatalf("resume refresh event = (%v, %v, %v), want (%v, %v, %v)", ev.Scheme, ev.Fg, ev.Bg, ColorSchemeLight, lightFg, lightBg)
+	}
+	cs := s.(ColorSchemer)
+	if got := cs.ColorScheme(); got != ColorSchemeLight {
+		t.Fatalf("ColorScheme() after resume = %v, want %v", got, ColorSchemeLight)
+	}
+	if fg, bg := cs.DefaultColors(); fg != lightFg || bg != lightBg {
+		t.Fatalf("DefaultColors() after resume = (%v, %v), want (%v, %v)", fg, bg, lightFg, lightBg)
+	}
+
+	// Suspending and resuming without a theme change must not emit a duplicate event.
+	if err := s.Suspend(); err != nil {
+		t.Fatalf("second Suspend: %v", err)
+	}
+	if err := s.Resume(); err != nil {
+		t.Fatalf("second Resume: %v", err)
+	}
+	assertNoColorSchemeEvent(t, s, 50*time.Millisecond)
 
 	darkFg := color.NewRGBColor(0xdd, 0xdd, 0xdd)
 	darkBg := color.NewRGBColor(0x22, 0x22, 0x22)
 	tty.SetColorScheme(true, darkFg, darkBg)
-	ev := waitColorSchemeEvent(t, s)
+	ev = waitColorSchemeEvent(t, s)
 	if ev.Scheme != ColorSchemeDark || ev.Fg != darkFg || ev.Bg != darkBg {
 		t.Fatalf("post-resume event = (%v, %v, %v), want (%v, %v, %v)", ev.Scheme, ev.Fg, ev.Bg, ColorSchemeDark, darkFg, darkBg)
 	}
@@ -206,13 +228,16 @@ type scriptedColorTty struct {
 	bgQueue  []string
 	fgWrites int
 	bgWrites int
+	wroteCh  chan struct{}
 }
 
 func (t *scriptedColorTty) Write(b []byte) (int, error) {
 	t.mu.Lock()
 	var replies []string
+	queried := false
 	if bytes.Contains(b, []byte(queryFgColor)) {
 		t.fgWrites++
+		queried = true
 		if len(t.fgQueue) > 0 {
 			if r := t.fgQueue[0]; r != "" {
 				replies = append(replies, r)
@@ -222,6 +247,7 @@ func (t *scriptedColorTty) Write(b []byte) (int, error) {
 	}
 	if bytes.Contains(b, []byte(queryBgColor)) {
 		t.bgWrites++
+		queried = true
 		if len(t.bgQueue) > 0 {
 			if r := t.bgQueue[0]; r != "" {
 				replies = append(replies, r)
@@ -230,10 +256,34 @@ func (t *scriptedColorTty) Write(b []byte) (int, error) {
 		}
 	}
 	t.mu.Unlock()
+	if queried && t.wroteCh != nil {
+		select {
+		case t.wroteCh <- struct{}{}:
+		default:
+		}
+	}
 	for _, r := range replies {
 		t.SendRaw([]byte(r))
 	}
 	return t.MockTerm.Write(b)
+}
+
+func (t *scriptedColorTty) waitWrites(tb *testing.T, wantFg, wantBg int) {
+	tb.Helper()
+	deadline := time.After(time.Second)
+	for {
+		t.mu.Lock()
+		done := t.fgWrites >= wantFg && t.bgWrites >= wantBg
+		t.mu.Unlock()
+		if done {
+			return
+		}
+		select {
+		case <-t.wroteCh:
+		case <-deadline:
+			tb.Fatalf("timeout waiting for color queries (want fg>=%d, bg>=%d)", wantFg, wantBg)
+		}
+	}
 }
 
 func TestColorSchemeBackgroundOnlyRequery(t *testing.T) {
@@ -291,6 +341,7 @@ func TestColorSchemeRapidToggleCoalescing(t *testing.T) {
 	// query #1 was in flight) returns the final dark colors.
 	tty := &scriptedColorTty{
 		MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptNoColorScheme{}),
+		wroteCh:  make(chan struct{}, 8),
 		fgQueue: []string{
 			"\x1b]10;rgb:eeee/eeee/eeee\x1b\\",
 			"", // answered manually below for query #1
@@ -304,9 +355,11 @@ func TestColorSchemeRapidToggleCoalescing(t *testing.T) {
 	}
 	s := initColorSchemeScreen(t, "xterm-256color", tty)
 
+	tty.SendRaw([]byte("\x1b[?997;2n"))
+	tty.waitWrites(t, 2, 2)
+
 	tty.SendRaw([]byte(
-		"\x1b[?997;2n" +
-			"\x1b[?997;1n" +
+		"\x1b[?997;1n" +
 			"\x1b]10;rgb:0101/0202/0303\x1b\\" +
 			"\x1b]11;rgb:f1f1/f2f2/f3f3\x1b\\",
 	))
@@ -318,6 +371,187 @@ func TestColorSchemeRapidToggleCoalescing(t *testing.T) {
 		t.Fatalf("coalesced event = (%v, %v, %v), want (dark, %v, %v)", ev.Scheme, ev.Fg, ev.Bg, wantFg, wantBg)
 	}
 	assertNoColorSchemeEvent(t, s, 50*time.Millisecond)
+}
+
+func TestColorSchemeTimeoutRunsDirtyFollowUp(t *testing.T) {
+	// Query #1 (light) receives only fg before a dark report arrives and bg
+	// times out; timeout must run the dark follow-up query instead of emitting
+	// dark with light's stale fg.
+	tty := &scriptedColorTty{
+		MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptNoColorScheme{}),
+		wroteCh:  make(chan struct{}, 8),
+		fgQueue: []string{
+			"\x1b]10;rgb:eeee/eeee/eeee\x1b\\", // startup
+			"\x1b]10;rgb:1111/1111/1111\x1b\\", // query #1 (light)
+			"\x1b]10;rgb:dddd/dddd/dddd\x1b\\", // query #2 (dark follow-up)
+		},
+		bgQueue: []string{
+			"\x1b]11;rgb:1010/1010/1010\x1b\\", // startup
+			"",                                 // query #1 bg drops -> triggers timeout
+			"\x1b]11;rgb:2222/2222/2222\x1b\\", // query #2 (dark follow-up)
+		},
+	}
+	s := initColorSchemeScreen(t, "xterm-256color", tty, func(ts *tScreen) {
+		ts.colorSchemeQueryTimeout = 40 * time.Millisecond
+	})
+
+	tty.SendRaw([]byte("\x1b[?997;2n"))
+	tty.waitWrites(t, 2, 2)
+	tty.SendRaw([]byte("\x1b[?997;1n"))
+
+	ev := waitColorSchemeEvent(t, s)
+	wantFg := color.NewRGBColor(0xdd, 0xdd, 0xdd)
+	wantBg := color.NewRGBColor(0x22, 0x22, 0x22)
+	if ev.Scheme != ColorSchemeDark || ev.Fg != wantFg || ev.Bg != wantBg {
+		t.Fatalf("event = (%v, %v, %v), want (dark, %v, %v)", ev.Scheme, ev.Fg, ev.Bg, wantFg, wantBg)
+	}
+	assertNoColorSchemeEvent(t, s, 80*time.Millisecond)
+}
+
+func TestColorSchemeSuspendCancelsPendingRequery(t *testing.T) {
+	tty := &scriptedColorTty{
+		MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptNoColorScheme{}),
+		wroteCh:  make(chan struct{}, 8),
+		fgQueue:  []string{"\x1b]10;rgb:eeee/eeee/eeee\x1b\\"},
+		bgQueue:  []string{"\x1b]11;rgb:1111/1111/1111\x1b\\"},
+	}
+	s := initColorSchemeScreen(t, "xterm-256color", tty, func(ts *tScreen) {
+		ts.colorSchemeQueryTimeout = 40 * time.Millisecond
+	})
+
+	tty.SendRaw([]byte("\x1b[?997;2n"))
+	tty.waitWrites(t, 2, 2)
+
+	if err := s.Suspend(); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	assertNoColorSchemeEvent(t, s, 100*time.Millisecond)
+
+	wantFg := color.NewRGBColor(0xee, 0xee, 0xee)
+	wantBg := color.NewRGBColor(0x11, 0x11, 0x11)
+	if fg, bg := s.(ColorSchemer).DefaultColors(); fg != wantFg || bg != wantBg {
+		t.Fatalf("DefaultColors() after suspended timeout = (%v, %v), want (%v, %v)", fg, bg, wantFg, wantBg)
+	}
+}
+
+func TestColorSchemeDelayedStartupColors(t *testing.T) {
+	tty := &scriptedColorTty{
+		MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptNoColorScheme{}),
+		fgQueue: []string{
+			"",                                 // startup delayed
+			"\x1b]10;rgb:1212/3434/5656\x1b\\", // mid-session requery
+		},
+		bgQueue: []string{
+			"",                                 // startup delayed
+			"\x1b]11;rgb:f0f0/e0e0/d0d0\x1b\\", // mid-session requery
+		},
+	}
+	s := initColorSchemeScreen(t, "xterm-256color", tty)
+
+	cs := s.(ColorSchemer)
+	if fg, bg := cs.DefaultColors(); fg != color.Default || bg != color.Default {
+		t.Fatalf("initial DefaultColors() = (%v, %v), want (Default, Default)", fg, bg)
+	}
+
+	// Delayed startup replies arrive after Init completed.
+	tty.SendRaw([]byte("\x1b]10;rgb:aaaa/bbbb/cccc\x1b\\\x1b]11;rgb:0101/0202/0303\x1b\\a"))
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case ev := <-s.EventQ():
+			if kev, ok := ev.(*EventKey); ok && kev.Str() == "a" {
+				goto checkedDelayed
+			}
+		case <-deadline:
+			t.Fatal("timeout waiting for sentinel key after delayed startup colors")
+		}
+	}
+checkedDelayed:
+	wantInitFg := color.NewRGBColor(0xaa, 0xbb, 0xcc)
+	wantInitBg := color.NewRGBColor(0x01, 0x02, 0x03)
+	if fg, bg := cs.DefaultColors(); fg != wantInitFg || bg != wantInitBg {
+		t.Fatalf("delayed DefaultColors() = (%v, %v), want (%v, %v)", fg, bg, wantInitFg, wantInitBg)
+	}
+
+	// A subsequent scheme report should now requery OSC 10/11.
+	tty.SendRaw([]byte("\x1b[?997;2n"))
+	ev := waitColorSchemeEvent(t, s)
+	wantFg := color.NewRGBColor(0x12, 0x34, 0x56)
+	wantBg := color.NewRGBColor(0xf0, 0xe0, 0xd0)
+	if ev.Scheme != ColorSchemeLight || ev.Fg != wantFg || ev.Bg != wantBg {
+		t.Fatalf("event = (%v, %v, %v), want (light, %v, %v)", ev.Scheme, ev.Fg, ev.Bg, wantFg, wantBg)
+	}
+}
+
+func TestColorSchemeRequeryNoDeadlockWithScreenLock(t *testing.T) {
+	tty := &scriptedColorTty{
+		MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptNoColorScheme{}),
+		fgQueue: []string{
+			"\x1b]10;rgb:eeee/eeee/eeee\x1b\\",
+			"\x1b]10;rgb:1111/1111/1111\x1b\\",
+		},
+		bgQueue: []string{
+			"\x1b]11;rgb:1111/1111/1111\x1b\\",
+			"\x1b]11;rgb:eeee/eeee/eeee\x1b\\",
+		},
+	}
+	var ts *tScreen
+	s := initColorSchemeScreen(t, "xterm-256color", tty, func(screen *tScreen) {
+		ts = screen
+	})
+
+	// Drain EventQ so only a blocked filterEvents goroutine could back up inQ.
+	const burstKeys = 200
+	keysSeen := make(chan struct{})
+	csEvCh := make(chan *EventColorScheme, 1)
+	stopDrain := make(chan struct{})
+	defer close(stopDrain)
+	go func() {
+		count := 0
+		for {
+			select {
+			case ev, ok := <-s.EventQ():
+				if !ok {
+					return
+				}
+				switch ev := ev.(type) {
+				case *EventKey:
+					count++
+					if count == burstKeys {
+						close(keysSeen)
+					}
+				case *EventColorScheme:
+					csEvCh <- ev
+				}
+			case <-stopDrain:
+				return
+			}
+		}
+	}()
+
+	// Hold ts.Lock() while triggering a color scheme requery and filling inQ
+	// beyond its buffer capacity, then acquire input.l (as EnableMouse does).
+	ts.Lock()
+	tty.SendRaw([]byte("\x1b[?997;2n" + strings.Repeat("a", burstKeys)))
+	select {
+	case <-keysSeen:
+	case <-time.After(time.Second):
+		ts.Unlock()
+		t.Fatal("filterEvents blocked while screen lock was held")
+	}
+	ts.input.SetPixelMouse(true)
+	ts.Unlock()
+
+	select {
+	case ev := <-csEvCh:
+		wantFg := color.NewRGBColor(0x11, 0x11, 0x11)
+		wantBg := color.NewRGBColor(0xee, 0xee, 0xee)
+		if ev.Scheme != ColorSchemeLight || ev.Fg != wantFg || ev.Bg != wantBg {
+			t.Fatalf("event = (%v, %v, %v), want (light, %v, %v)", ev.Scheme, ev.Fg, ev.Bg, wantFg, wantBg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timeout waiting for color scheme event after releasing screen lock")
+	}
 }
 
 func TestColorSchemeMalformedReports(t *testing.T) {

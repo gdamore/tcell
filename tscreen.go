@@ -307,6 +307,10 @@ type tScreen struct {
 	bgColor                 atomic.Uint32
 	colorScheme             atomic.Int32
 	initDone                atomic.Bool
+	csGen                   atomic.Uint64 // odd while engaged, even while disengaged
+	csResumeProbe           atomic.Bool
+	csQueryQ                chan colorSchemeQuery
+	csCancelQ               chan struct{}
 	colorSchemeQueryTimeout time.Duration // override for tests; 0 uses defaultColorSchemeQueryTimeout
 	term                    string        // value from $TERM
 	altScreen               bool
@@ -506,6 +510,8 @@ func (t *tScreen) Init() error {
 	t.quit = make(chan struct{})
 	t.initQ = make(chan Event, 32)
 	t.eventQ = make(chan Event, 128)
+	t.csQueryQ = make(chan colorSchemeQuery, 1)
+	t.csCancelQ = make(chan struct{}, 1)
 	t.input = newInputParser(t.filterEvents())
 	t.input.advanced = t.advancedKeys
 	t.input.controlStringMax = t.controlStringLimit
@@ -605,24 +611,49 @@ func (t *tScreen) colorSchemeTimeout() time.Duration {
 	return defaultColorSchemeQueryTimeout
 }
 
-func (t *tScreen) requeryDefaultColors(needFg, needBg bool) bool {
+func (t *tScreen) colorSchemeGen() (uint64, bool) {
+	gen := t.csGen.Load()
+	return gen, gen&1 == 1
+}
+
+func (t *tScreen) enqueueColorSchemeQuery(req colorSchemeQuery) {
+	// Only filterEvents sends on csQueryQ, so draining any unsent buffered
+	// query first keeps this strictly non-blocking.
+	select {
+	case <-t.csQueryQ:
+	default:
+	}
+	t.csQueryQ <- req
+}
+
+func (t *tScreen) sendColorSchemeQuery(req colorSchemeQuery) {
 	t.Lock()
 	defer t.Unlock()
-	if !t.running || t.fini {
-		return false
+	if !t.running || t.fini || t.csGen.Load() != req.gen {
+		return
 	}
-	if needFg {
+	if req.needFg {
 		t.Print(queryFgColor)
 	}
-	if needBg {
+	if req.needBg {
 		t.Print(queryBgColor)
 	}
-	return true
 }
 
 func (t *tScreen) filterEvents() chan Event {
 	inQ := make(chan Event, 128)
-	t.eventWg.Add(1)
+	t.eventWg.Add(2)
+	go func() {
+		defer t.eventWg.Done()
+		for {
+			select {
+			case req := <-t.csQueryQ:
+				t.sendColorSchemeQuery(req)
+			case <-t.quit:
+				return
+			}
+		}
+	}()
 	go func() {
 		defer t.eventWg.Done()
 		cs := &colorSchemeTracker{screen: t}
@@ -631,6 +662,9 @@ func (t *tScreen) filterEvents() chan Event {
 			var ev Event
 			select {
 			case ev = <-inQ:
+			case <-t.csCancelQ:
+				cs.reset()
+				continue
 			case <-cs.timeout:
 				cs.onTimeout()
 				continue
@@ -1844,6 +1878,7 @@ func (t *tScreen) engageLocked() error {
 	go t.inputLoop(stopQ, readStopQ, inputDoneQ)
 	go t.mainLoop(stopQ)
 
+	wasInitted := t.initted
 	if !t.initted {
 		// macOS Terminal.app is brain damaged
 		// https://garrett.damore.org/2025/12/macos-terminal-still-missing-mark-apple.html
@@ -1881,7 +1916,6 @@ func (t *tScreen) engageLocked() error {
 		}
 	}
 	t.processInitQ()
-	t.initDone.Store(true)
 	t.applyKeyboardProtocolOverride()
 	t.input.SetKeyboardProtocol(t.keyboardProtocol())
 	if t.useAltScreen() {
@@ -1906,6 +1940,8 @@ func (t *tScreen) engageLocked() error {
 	}
 
 	t.running = true
+	t.csGen.Add(1)
+	t.initDone.Store(true)
 	ws, err := t.tty.WindowSize()
 	if err == nil && ws.Width != 0 && ws.Height != 0 {
 		// Keep the remembered size in step with the buffer: the terminal may
@@ -1943,6 +1979,10 @@ func (t *tScreen) engageLocked() error {
 	}
 	if t.colorSchemeReports {
 		t.Print(vt.PmColorSchemeReports.Enable())
+		if wasInitted {
+			t.csResumeProbe.Store(true)
+			t.Print(queryColorScheme)
+		}
 	}
 	return nil
 }
@@ -1973,6 +2013,12 @@ func (t *tScreen) disengageStart() bool {
 	}
 
 	t.running = false
+	t.csGen.Add(1)
+	t.csResumeProbe.Store(false)
+	select {
+	case t.csCancelQ <- struct{}{}:
+	default:
+	}
 	if t.inlineResize {
 		t.Print(vt.PmResizeReports.Disable())
 	} else {

@@ -85,20 +85,28 @@ func NewEventColorScheme(scheme ColorScheme, fg, bg color.Color) *EventColorSche
 
 const defaultColorSchemeQueryTimeout = time.Second
 
+type colorSchemeQuery struct {
+	gen    uint64
+	needFg bool
+	needBg bool
+}
+
 // colorSchemeTracker tracks startup and mid-session color scheme and OSC 10/11
 // updates from the single filterEvents goroutine.
 type colorSchemeTracker struct {
-	screen  *tScreen
-	haveFg  bool
-	haveBg  bool
-	pending ColorScheme
-	waitFg  bool
-	waitBg  bool
-	dirty   bool
-	fg      color.Color
-	bg      color.Color
-	timer   *time.Timer
-	timeout <-chan time.Time
+	screen      *tScreen
+	haveFg      bool
+	haveBg      bool
+	pending     ColorScheme
+	queryGen    uint64
+	waitFg      bool
+	waitBg      bool
+	dirty       bool
+	resumeProbe bool
+	fg          color.Color
+	bg          color.Color
+	timer       *time.Timer
+	timeout     <-chan time.Time
 }
 
 func (c *colorSchemeTracker) stop() {
@@ -118,8 +126,10 @@ func (c *colorSchemeTracker) stop() {
 func (c *colorSchemeTracker) reset() {
 	c.stop()
 	c.pending = ColorSchemeUnknown
+	c.queryGen = 0
 	c.waitFg, c.waitBg = false, false
 	c.dirty = false
+	c.resumeProbe = false
 }
 
 func (c *colorSchemeTracker) emit(scheme ColorScheme, fg, bg color.Color) {
@@ -133,39 +143,62 @@ func (c *colorSchemeTracker) emit(scheme ColorScheme, fg, bg color.Color) {
 	}
 }
 
-func (c *colorSchemeTracker) startRequery(scheme ColorScheme, needFg, needBg bool) {
-	if !c.screen.requeryDefaultColors(needFg, needBg) {
-		c.reset()
+func (c *colorSchemeTracker) finishPending(scheme ColorScheme, fg, bg color.Color) {
+	unchanged := c.resumeProbe &&
+		scheme == ColorScheme(c.screen.colorScheme.Load()) &&
+		fg == color.Color(c.screen.fgColor.Load()) &&
+		bg == color.Color(c.screen.bgColor.Load())
+	c.reset()
+	if unchanged {
 		return
 	}
+	c.emit(scheme, fg, bg)
+}
+
+func (c *colorSchemeTracker) startRequery(gen uint64, scheme ColorScheme, needFg, needBg, resumeProbe bool) {
 	c.pending = scheme
+	c.queryGen = gen
 	c.waitFg = needFg
 	c.waitBg = needBg
 	c.dirty = false
+	c.resumeProbe = resumeProbe
 	c.fg = color.Default
 	c.bg = color.Default
 	c.stop()
 	c.timer = time.NewTimer(c.screen.colorSchemeTimeout())
 	c.timeout = c.timer.C
+	c.screen.enqueueColorSchemeQuery(colorSchemeQuery{
+		gen:    gen,
+		needFg: needFg,
+		needBg: needBg,
+	})
 }
 
 func (c *colorSchemeTracker) handleColor(code int, col color.Color) {
-	if !c.screen.initDone.Load() {
+	gen, engaged := c.screen.colorSchemeGen()
+	if c.pending != ColorSchemeUnknown && (!engaged || c.queryGen != gen) {
+		c.reset()
+	}
+	initDone := c.screen.initDone.Load()
+	if !initDone || c.pending == ColorSchemeUnknown {
+		if initDone && !engaged {
+			return
+		}
 		// Store directly instead of via initQ so a burst of color replies
-		// cannot fill initQ and displace DA1. Keep the first reply per code.
+		// cannot fill initQ and displace DA1. Keep the first reply per code,
+		// including a delayed startup reply that arrives after initDone.
 		switch code {
 		case 10:
-			if c.screen.fgColor.CompareAndSwap(0, uint32(col)) {
+			if !c.haveFg {
 				c.haveFg = true
+				c.screen.fgColor.Store(uint32(col))
 			}
 		case 11:
-			if c.screen.bgColor.CompareAndSwap(0, uint32(col)) {
+			if !c.haveBg {
 				c.haveBg = true
+				c.screen.bgColor.Store(uint32(col))
 			}
 		}
-		return
-	}
-	if c.pending == ColorSchemeUnknown {
 		return
 	}
 	switch code {
@@ -184,9 +217,9 @@ func (c *colorSchemeTracker) handleColor(code int, col color.Color) {
 		if c.dirty {
 			// Scheme changed again while this query was in flight; issue one
 			// follow-up query before emitting.
-			c.startRequery(c.pending, c.haveFg, c.haveBg)
+			c.startRequery(gen, c.pending, c.haveFg, c.haveBg, false)
 		} else {
-			c.emit(c.pending, c.fg, c.bg)
+			c.finishPending(c.pending, c.fg, c.bg)
 		}
 	}
 }
@@ -196,20 +229,43 @@ func (c *colorSchemeTracker) handleReport(scheme ColorScheme) {
 		c.screen.colorScheme.CompareAndSwap(int32(ColorSchemeUnknown), int32(scheme))
 		return
 	}
+	gen, engaged := c.screen.colorSchemeGen()
+	if !engaged {
+		c.reset()
+		return
+	}
+	if c.pending != ColorSchemeUnknown && c.queryGen != gen {
+		c.reset()
+	}
+	resumeProbe := c.screen.csResumeProbe.Swap(false)
 	if !c.haveFg && !c.haveBg {
+		if resumeProbe && scheme == ColorScheme(c.screen.colorScheme.Load()) {
+			return
+		}
 		c.emit(scheme, color.Default, color.Default)
 		return
 	}
 	if c.pending != ColorSchemeUnknown {
 		c.pending = scheme
 		c.dirty = true
+		c.resumeProbe = false
 		return
 	}
-	c.startRequery(scheme, c.haveFg, c.haveBg)
+	c.startRequery(gen, scheme, c.haveFg, c.haveBg, resumeProbe)
 }
 
 func (c *colorSchemeTracker) onTimeout() {
-	if c.pending != ColorSchemeUnknown {
-		c.emit(c.pending, c.fg, c.bg)
+	if c.pending == ColorSchemeUnknown {
+		return
 	}
+	gen, engaged := c.screen.colorSchemeGen()
+	if !engaged || c.queryGen != gen {
+		c.reset()
+		return
+	}
+	if c.dirty {
+		c.startRequery(gen, c.pending, c.haveFg, c.haveBg, false)
+		return
+	}
+	c.finishPending(c.pending, c.fg, c.bg)
 }
