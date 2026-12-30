@@ -1873,9 +1873,17 @@ func (em *emulator) clearSplitGlyphs() {
 	}
 	for y := em.topMargin; y <= em.botMargin; y++ {
 		for _, x := range [...]Col{em.ltMargin - 1, em.rtMargin} {
-			if x >= 0 && x+1 < em.size.X && em.cells[em.index(Coord{X: x, Y: y})].W > 1 {
-				em.eraseCell(Coord{X: x, Y: y})
-				em.eraseCell(Coord{X: x + 1, Y: y})
+			if x < 0 || x+1 >= em.size.X {
+				continue
+			}
+			pos := Coord{X: x, Y: y}
+			i := em.index(pos)
+			if em.cells[i].W > 1 {
+				em.eraseCell(pos)
+				// The continuation may already have been overwritten.
+				if em.cells[i+1].W == 0 {
+					em.eraseCell(Coord{X: x + 1, Y: y})
+				}
 			}
 		}
 	}

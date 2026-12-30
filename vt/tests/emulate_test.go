@@ -2527,11 +2527,13 @@ func TestScrollAcrossWideCharacters(t *testing.T) {
 
 			// Only columns 3 through 8 scroll. Both outer glyphs straddle a margin.
 			WriteF(t, term, "\x1b[2;1HA橋B界C橋Z")
+			WriteF(t, term, "\x1b[1;2H橋\x1b[1;3HX\x1b[3;2H橋\x1b[3;3HX")
 			WriteF(t, term, "\x1b[?69h\x1b[3;8s")
 			WriteF(t, term, "%s", tc.command)
 
 			CheckContent(t, term, 0, 1, "A")
 			CheckContent(t, term, 1, 1, "")
+			CheckContent(t, term, 2, 1, "X")
 			CheckContent(t, term, 3, tc.dest, "B")
 			CheckContent(t, term, 4, tc.dest, "界")
 			CheckContent(t, term, 6, tc.dest, "C")
