@@ -2066,3 +2066,26 @@ func TestInputEventTime(t *testing.T) {
 		}
 	}
 }
+
+// TestInputEventTimeNested tests that a key from nested win32-input-mode
+// decoding gets the same time as the other keys of the input.
+func TestInputEventTimeNested(t *testing.T) {
+	evch := make(chan Event, 10)
+	ip := newInputParser(evch)
+
+	ip.ScanUTF8([]byte("a\x1b[0;0;66;1;0;1_c"))
+
+	var first time.Time
+	for i := range 3 {
+		select {
+		case ev := <-evch:
+			if i == 0 {
+				first = ev.When()
+			} else if !ev.When().Equal(first) {
+				t.Errorf("event %d time %v, want %v", i, ev.When(), first)
+			}
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("Timeout waiting for key event")
+		}
+	}
+}

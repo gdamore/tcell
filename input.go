@@ -130,6 +130,7 @@ type inputParser struct {
 	cols             int           // used for clipping mouse coordinates
 	pixelMouse       bool          // mouse reports in pixels (CSI ?1016h); skip cell clipping
 	keyTime          time.Time     // time of last key press / byte ingested
+	batchTime        time.Time     // time of the outer scan, for the nested parser
 	escapeTimeout    time.Duration // time to wait for a possible ESC sequence
 	nested           *inputParser  // for buggy win32-input-mode implementations
 	surrogate        rune          // high surrogate pair seen (for Win32 input mode)
@@ -632,7 +633,11 @@ func (ip *inputParser) scan() {
 	// Read the clock once for all bytes in this call.
 	ingested := len(ip.buf) > 0
 	if ingested {
-		ip.keyTime = time.Now()
+		if !ip.batchTime.IsZero() {
+			ip.keyTime = ip.batchTime
+		} else {
+			ip.keyTime = time.Now()
+		}
 	}
 	for _, r := range ip.buf {
 		ip.buf = ip.buf[1:]
@@ -1334,6 +1339,7 @@ func (ip *inputParser) handleWinKey(P []int) {
 					escapeTimeout:    ip.escapeTimeout,
 				}
 			}
+			ip.nested.batchTime = ip.keyTime
 			ip.nested.ScanUTF8([]byte{b})
 			return
 		}
