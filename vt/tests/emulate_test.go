@@ -2511,3 +2511,32 @@ func TestCursorMoveZeroParam(t *testing.T) {
 		})
 	}
 }
+
+func TestScrollAcrossWideCharacters(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		dest          Row
+	}{
+		{"up", "\x1b[S", 0},
+		{"down", "\x1b[T", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := vt.NewMockTerm(vt.MockOptSize{X: 10, Y: 3})
+			defer MustClose(t, term)
+			MustStart(t, term)
+
+			// Only columns 3 through 8 scroll. Both outer glyphs straddle a margin.
+			WriteF(t, term, "\x1b[2;1HA橋B界C橋Z")
+			WriteF(t, term, "\x1b[?69h\x1b[3;8s")
+			WriteF(t, term, "%s", tc.command)
+
+			CheckContent(t, term, 0, 1, "A")
+			CheckContent(t, term, 1, 1, "")
+			CheckContent(t, term, 3, tc.dest, "B")
+			CheckContent(t, term, 4, tc.dest, "界")
+			CheckContent(t, term, 6, tc.dest, "C")
+			CheckContent(t, term, 7, tc.dest, "")
+			CheckContent(t, term, 9, 1, "Z")
+		})
+	}
+}
