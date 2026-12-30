@@ -310,6 +310,7 @@ type tScreen struct {
 	csGen                   atomic.Uint64 // odd while engaged, even while disengaged
 	csResumeProbe           atomic.Bool
 	csQueryQ                chan colorSchemeQuery
+	csSentQ                 chan colorSchemeSent
 	csCancelQ               chan struct{}
 	colorSchemeQueryTimeout time.Duration // override for tests; 0 uses defaultColorSchemeQueryTimeout
 	term                    string        // value from $TERM
@@ -511,6 +512,7 @@ func (t *tScreen) Init() error {
 	t.initQ = make(chan Event, 32)
 	t.eventQ = make(chan Event, 128)
 	t.csQueryQ = make(chan colorSchemeQuery, 1)
+	t.csSentQ = make(chan colorSchemeSent, 1)
 	t.csCancelQ = make(chan struct{}, 1)
 	t.input = newInputParser(t.filterEvents())
 	t.input.advanced = t.advancedKeys
@@ -628,8 +630,8 @@ func (t *tScreen) enqueueColorSchemeQuery(req colorSchemeQuery) {
 
 func (t *tScreen) sendColorSchemeQuery(req colorSchemeQuery) {
 	t.Lock()
-	defer t.Unlock()
 	if !t.running || t.fini || t.csGen.Load() != req.gen {
+		t.Unlock()
 		return
 	}
 	if req.needFg {
@@ -638,6 +640,15 @@ func (t *tScreen) sendColorSchemeQuery(req colorSchemeQuery) {
 	if req.needBg {
 		t.Print(queryBgColor)
 	}
+	t.Unlock()
+
+	// Only the worker sends on csSentQ, so draining any stale buffered
+	// notification keeps this strictly non-blocking.
+	select {
+	case <-t.csSentQ:
+	default:
+	}
+	t.csSentQ <- colorSchemeSent{gen: req.gen, seq: req.seq}
 }
 
 func (t *tScreen) filterEvents() chan Event {
@@ -662,8 +673,11 @@ func (t *tScreen) filterEvents() chan Event {
 			var ev Event
 			select {
 			case ev = <-inQ:
+			case sent := <-t.csSentQ:
+				cs.onSent(sent)
+				continue
 			case <-t.csCancelQ:
-				cs.reset()
+				cs.syncGen()
 				continue
 			case <-cs.timeout:
 				cs.onTimeout()

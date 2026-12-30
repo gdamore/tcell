@@ -554,6 +554,39 @@ func TestColorSchemeRequeryNoDeadlockWithScreenLock(t *testing.T) {
 	}
 }
 
+func TestColorSchemeTimeoutWaitsForSend(t *testing.T) {
+	tty := &scriptedColorTty{
+		MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptNoColorScheme{}),
+		fgQueue: []string{
+			"\x1b]10;rgb:eeee/eeee/eeee\x1b\\",
+			"\x1b]10;rgb:1111/1111/1111\x1b\\",
+		},
+		bgQueue: []string{
+			"\x1b]11;rgb:1111/1111/1111\x1b\\",
+			"\x1b]11;rgb:eeee/eeee/eeee\x1b\\",
+		},
+	}
+	var ts *tScreen
+	s := initColorSchemeScreen(t, "xterm-256color", tty, func(screen *tScreen) {
+		ts = screen
+		ts.colorSchemeQueryTimeout = 30 * time.Millisecond
+	})
+
+	// Hold ts.Lock() longer than colorSchemeQueryTimeout so the worker cannot
+	// write the OSC 10/11 queries yet. The timeout must not fire before send.
+	ts.Lock()
+	tty.SendRaw([]byte("\x1b[?997;2n"))
+	assertNoColorSchemeEvent(t, s, 60*time.Millisecond)
+	ts.Unlock()
+
+	ev := waitColorSchemeEvent(t, s)
+	wantFg := color.NewRGBColor(0x11, 0x11, 0x11)
+	wantBg := color.NewRGBColor(0xee, 0xee, 0xee)
+	if ev.Scheme != ColorSchemeLight || ev.Fg != wantFg || ev.Bg != wantBg {
+		t.Fatalf("event = (%v, %v, %v), want (light, %v, %v)", ev.Scheme, ev.Fg, ev.Bg, wantFg, wantBg)
+	}
+}
+
 func TestColorSchemeMalformedReports(t *testing.T) {
 	mt := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptNoColorScheme{})
 	s := initColorSchemeScreen(t, "xterm-256color", mt)
