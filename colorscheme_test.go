@@ -574,10 +574,12 @@ func TestColorSchemeTimeoutWaitsForSend(t *testing.T) {
 
 	// Hold ts.Lock() longer than colorSchemeQueryTimeout so the worker cannot
 	// write the OSC 10/11 queries yet. The timeout must not fire before send.
-	ts.Lock()
-	tty.SendRaw([]byte("\x1b[?997;2n"))
-	assertNoColorSchemeEvent(t, s, 60*time.Millisecond)
-	ts.Unlock()
+	func() {
+		ts.Lock()
+		defer ts.Unlock()
+		tty.SendRaw([]byte("\x1b[?997;2n"))
+		assertNoColorSchemeEvent(t, s, 60*time.Millisecond)
+	}()
 
 	ev := waitColorSchemeEvent(t, s)
 	wantFg := color.NewRGBColor(0x11, 0x11, 0x11)
