@@ -43,6 +43,7 @@ const (
 	PmMouseMotion      PrivateMode = 1003 // Report mouse motion events, requires PmMouseButton.
 	PmFocusReports     PrivateMode = 1004 // Send focus gained or lost reports.
 	PmMouseSgr         PrivateMode = 1006 // Use SGR sequences for mouse reports.
+	PmAltScroll        PrivateMode = 1007 // Translate the wheel to arrow keys on the alternate screen.
 	PmMouseSgrPixel    PrivateMode = 1016 // Use SGR sequences for mouse reports, using pixel-level coordinates.
 	PmAltScreen        PrivateMode = 1049 // 47 and 1047 are alternates, but we use 1049
 	PmBracketedPaste   PrivateMode = 2004 // Bracket pasted text with bracketed paste escape sequences.
