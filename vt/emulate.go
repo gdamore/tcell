@@ -1922,12 +1922,12 @@ func (em *emulator) scrollDown() {
 	em.setPosition(pos)
 }
 
-// nextTab advances to the next tab stop, or the end of
-// the line if there is no further tab.
+// nextTab advances to the next tab stop, up to the right margin
+// or the screen edge if the cursor is already past the margin.
 func (em *emulator) nextTab() {
 	em.lastIndex = 0
-	maxX := em.size.X - 1
 	curX := em.getPosition().X
+	maxX := em.wrapLimit(curX) - 1
 	if curX == maxX { // already at end
 		return
 	}
@@ -1938,7 +1938,7 @@ func (em *emulator) nextTab() {
 	} else {
 		for _, p := range em.tabStops {
 			if p > curX {
-				nextX = p
+				nextX = min(p, maxX)
 				break
 			}
 		}
