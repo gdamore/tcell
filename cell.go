@@ -153,6 +153,15 @@ func (cb *CellBuffer) Invalidate() {
 	}
 }
 
+// invalidateStyle marks the characters that use the given style as dirty.
+func (cb *CellBuffer) invalidateStyle(style Style) {
+	for i := range cb.cells {
+		if c := &cb.cells[i]; c.currStyle == style {
+			c.setDirty(true)
+		}
+	}
+}
+
 // Dirty checks if a character at the given location needs to be
 // refreshed on the physical display.  This returns true if the cell was
 // marked dirty, or if its content is different since the last time it

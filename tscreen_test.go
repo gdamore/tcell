@@ -351,6 +351,51 @@ func TestFiniPreventsSetStyleMutation(t *testing.T) {
 	}
 }
 
+// Cells that use StyleDefault follow the default style, also when it changes
+// after they were drawn.
+func TestSetStyleRedrawsDefaultStyledCells(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		redraw func(Screen)
+	}{
+		{"show", func(Screen) {}},
+		{"clear and redraw", func(scr Screen) {
+			scr.Clear()
+			scr.PutStr(0, 0, "a界")
+			scr.Put(3, 0, "b", StyleDefault.Background(ColorGreen))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mt, scr := NewMockScreen(t, vt.MockOptSize{X: 5, Y: 2})
+			defer scr.Fini()
+
+			scr.SetStyle(StyleDefault.Background(ColorNavy))
+			scr.PutStr(0, 0, "a界")
+			scr.Put(3, 0, "b", StyleDefault.Background(ColorGreen))
+			scr.Show()
+
+			scr.SetStyle(StyleDefault.Background(ColorMaroon))
+			tc.redraw(scr)
+			scr.Show()
+
+			for y := range vt.Row(2) {
+				for x := range vt.Col(5) {
+					want := ColorMaroon
+					if x == 3 && y == 0 {
+						want = ColorGreen
+					}
+					if got := mt.GetCell(vt.Coord{X: x, Y: y}).S.Bg(); got != want {
+						t.Errorf("background at %d,%d is %v, want %v", x, y, got, want)
+					}
+				}
+			}
+			if got := mt.GetCell(vt.Coord{X: 1}).C; got != "界" {
+				t.Errorf("wide character became %q", got)
+			}
+		})
+	}
+}
+
 func TestInitWhileInitializedFailsWithoutReplacingEventQ(t *testing.T) {
 	tty := &spyTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 2})}
 	scr, err := NewTerminfoScreenFromTty(tty, OptNegotiation(false), OptAltScreen(false))
