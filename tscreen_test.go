@@ -354,6 +354,8 @@ func TestFiniPreventsSetStyleMutation(t *testing.T) {
 // Cells that use StyleDefault follow the default style, also when it changes
 // after they were drawn.
 func TestSetStyleRedrawsDefaultStyledCells(t *testing.T) {
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	t.Setenv("NO_COLOR", "")
 	for _, tc := range []struct {
 		name   string
 		redraw func(Screen)
