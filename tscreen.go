@@ -702,8 +702,14 @@ func (t *tScreen) finish() {
 
 func (t *tScreen) SetStyle(style Style) {
 	t.Lock()
-	if !t.fini {
+	if !t.fini && t.style != style {
 		t.style = style
+		// Cells drawn with StyleDefault look different now, although neither
+		// their content nor their own style has changed. While suspended the
+		// cell buffer is released, and resuming redraws everything.
+		if t.running {
+			t.cells.invalidateStyle(StyleDefault)
+		}
 	}
 	t.Unlock()
 }
