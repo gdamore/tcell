@@ -12,6 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// NOTE: Please do not add new tests here.
+// External (black-box) tests should be moved to internal/tests, and
+// internal tests should live in their own file in this directory.
+// This request is made to reduce merge conflicts arising from many
+// contributors all adding new tests.
+
 package tcell
 
 import (
@@ -119,30 +125,6 @@ func TestOptAltScreenDefault(t *testing.T) {
 	}
 	if !strings.Contains(out, exitCA) {
 		t.Fatalf("alternate screen exit escape was not emitted")
-	}
-}
-
-// TestInitShiftsInToG0 checks that Init shifts in to G0.
-// The terminal may have been left shifted out, say by cat of a binary file.
-// G1 is line drawing, so text would come out as box characters.
-func TestInitShiftsInToG0(t *testing.T) {
-	tty := &spyTty{MockTerm: vt.NewMockTerm()}
-	s, err := NewTerminfoScreenFromTty(tty)
-	if err != nil {
-		t.Fatalf("failed to get screen: %v", err)
-	}
-	if err := s.Init(); err != nil {
-		t.Fatalf("failed to initialize screen: %v", err)
-	}
-	s.Fini()
-
-	out := tty.Output()
-	g1 := strings.Index(out, "\x1b)0")
-	if g1 < 0 {
-		t.Fatalf("G1 was not designated as DEC line drawing")
-	}
-	if !strings.HasPrefix(out[g1:], "\x1b)0\x0f") {
-		t.Fatalf("Shift-In was not emitted after designating G1")
 	}
 }
 
@@ -368,22 +350,6 @@ func TestInitWhileInitializedFailsWithoutReplacingEventQ(t *testing.T) {
 	}
 	if scr.EventQ() != eventQ {
 		t.Fatal("failed Init replaced the event queue")
-	}
-}
-
-func TestInitAfterFiniFails(t *testing.T) {
-	tty := &spyTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 2})}
-	scr, err := NewTerminfoScreenFromTty(tty, OptNegotiation(false), OptAltScreen(false))
-	if err != nil {
-		t.Fatalf("failed to get screen: %v", err)
-	}
-	if err := scr.Init(); err != nil {
-		t.Fatalf("failed to initialize screen: %v", err)
-	}
-	scr.Fini()
-
-	if err := scr.Init(); err == nil {
-		t.Fatal("Init succeeded after Fini")
 	}
 }
 
@@ -1099,6 +1065,7 @@ func TestKeyboardProtocol(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := &tScreen{}
 			if tt.setup != nil {
 				tt.setup(s)
@@ -1183,6 +1150,7 @@ func TestApplyKnownTerminalProfile(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := &tScreen{}
 			if got := s.applyKnownTerminalProfile(tt.goos, tt.term, tt.termProgram); got != tt.wantKnown {
 				t.Fatalf("applyKnownTerminalProfile() = %v, want %v", got, tt.wantKnown)
@@ -1635,6 +1603,7 @@ func TestProcessInitQKeyboardProtocol(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := &tScreen{
 				initQ: make(chan Event, len(tt.evs)+1),
 			}
@@ -1718,24 +1687,6 @@ func NewMockScreen(t *testing.T, opts ...vt.MockOpt) (vt.MockTerm, Screen) {
 		return nil, nil
 	}
 	return mt, scr
-}
-
-func TestSetTitleStripsOSCControls(t *testing.T) {
-	mt := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})
-	scr, err := NewTerminfoScreenFromTty(mt)
-	if err != nil {
-		t.Fatalf("failed to get terminal: %v", err)
-	}
-
-	scr.SetTitle("good\x07title\x1b\\end")
-	if err := scr.Init(); err != nil {
-		t.Fatalf("failed to initialize screen: %v", err)
-	}
-	defer scr.Fini()
-
-	if got := mt.GetTitle(); got != "goodtitle\\end" {
-		t.Fatalf("title not sanitized: %q", got)
-	}
 }
 
 func TestShowNotificationStripsOSCControls(t *testing.T) {
@@ -2099,35 +2050,6 @@ func TestSuspendFinishesBeforeResumeOrFiniStarts(t *testing.T) {
 	}
 }
 
-func TestScreenFillArea(t *testing.T) {
-	_, s := NewMockScreen(t, vt.MockOptSize{X: 20, Y: 10})
-	defer s.Fini()
-
-	style := StyleDefault.Foreground(ColorGreen).Background(ColorBlack)
-	s.FillArea(2, 3, 4, 2, '*', style)
-
-	// Inside the region.
-	if got, gotStyle, _ := s.Get(3, 3); got != "*" || gotStyle != style {
-		t.Errorf("filled cell wrong: got %q style=%v", got, gotStyle)
-	}
-	if got, _, _ := s.Get(5, 4); got != "*" {
-		t.Errorf("bottom-right corner not filled: got %q", got)
-	}
-	// Just outside the region should still be blank.
-	if got, _, _ := s.Get(6, 3); got != " " {
-		t.Errorf("cell past the region should be blank, got %q", got)
-	}
-	if got, _, _ := s.Get(3, 5); got != " " {
-		t.Errorf("cell below the region should be blank, got %q", got)
-	}
-
-	// Coordinates that overflow the screen must not panic and must be clipped.
-	s.FillArea(18, 8, 100, 100, '#', style)
-	if got, _, _ := s.Get(19, 9); got != "#" {
-		t.Errorf("overflowing fill should paint in-bounds cells, got %q", got)
-	}
-}
-
 type fakeConsoleMouse struct {
 	startErr error
 	started  int
@@ -2355,35 +2277,4 @@ func TestTerminalColors(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestInvalidUTF8Input(t *testing.T) {
-	t.Setenv("LC_ALL", "en_US.UTF-8")
-	mt := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24})
-	s, err := NewTerminfoScreenFromTty(mt)
-	if err != nil {
-		t.Fatalf("failed to get mock screen: %v", err)
-	}
-	if err := s.Init(); err != nil {
-		t.Fatalf("failed to initialize: %v", err)
-	}
-
-	for _, step := range []struct{ input, want string }{
-		{"caf\xe9 ", "caf "},       // a Latin-1 byte
-		{"\xe2\x82x\xe2\x82", "x"}, // a rune without its last byte, then the start of a rune
-		{"\xac", "€"},              // the rest of that rune, sent after x has arrived
-	} {
-		mt.SendRaw([]byte(step.input))
-		for got := ""; got != step.want; {
-			select {
-			case ev := <-s.EventQ():
-				if key, ok := ev.(*EventKey); ok {
-					got += key.Str()
-				}
-			case <-time.After(time.Second):
-				t.Fatalf("input %q: got %q, want %q", step.input, got, step.want)
-			}
-		}
-	}
-	s.Fini()
 }
