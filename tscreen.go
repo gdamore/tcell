@@ -77,6 +77,15 @@ func (o OptTerm) apply(t *tScreen) {
 	t.term = string(o)
 }
 
+// OptCharset overrides the detection of character set (e.g. $LC_ALL)
+// This is most likely to be useful with parallel testing, but it may
+// be useful in emulation environments.
+type OptCharset string
+
+func (o OptCharset) apply(t *tScreen) {
+	t.charset = string(o)
+}
+
 // OptAltScreen controls whether the alternate screen buffer is used.
 // The default is true. The TCELL_ALTSCREEN=disable environment override
 // is still honored.
@@ -422,7 +431,9 @@ func (t *tScreen) Init() error {
 	t.startTime = time.Now()
 	t.keyQ = make(chan []byte, 10)
 
-	t.charset = getCharset()
+	if t.charset == "" {
+		t.charset = getCharset()
+	}
 	if enc := GetEncoding(t.charset); enc != nil {
 		// UTF-8 needs no encoder; drawCell writes valid UTF-8 as is.
 		if enc != gencoding.UTF8 && enc != encoding.Nop {

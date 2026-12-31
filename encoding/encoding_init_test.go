@@ -46,6 +46,7 @@ func TestAscii(t *testing.T) {
 
 	for _, name := range encodings {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			enc := tcell.GetEncoding(name)
 			if enc == nil {
 				t.Errorf("Failed getting encoding for %s", name)
