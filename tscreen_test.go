@@ -1701,6 +1701,41 @@ func TestNoColorEnv(t *testing.T) {
 	drainInput()
 }
 
+// With color forced off an underline keeps its shape but loses its color.
+func TestNoColorUnderline(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	navy := color.NewRGBColor(0, 0, 0x80)
+
+	for _, tc := range []struct {
+		name  string
+		style Style
+		want  string
+	}{
+		{"palette", StyleDefault.Underline(UnderlineStyleCurly, color.Red), underline + curlyUnder + "X"},
+		{"rgb", StyleDefault.Underline(UnderlineStyleCurly, navy), underline + curlyUnder + "X"},
+		// The dark foreground is shown in reverse, also when it was an underline color before.
+		{"foreground", StyleDefault.Foreground(navy), reverse + "X"},
+	} {
+		tty := &spyTty{MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 5})}
+		s, err := NewTerminfoScreenFromTty(tty, OptAltScreen(false), OptColors(0))
+		if err != nil {
+			t.Fatalf("failed to get screen: %v", err)
+		}
+		if err := s.Init(); err != nil {
+			t.Fatalf("failed to initialize screen: %v", err)
+		}
+
+		s.PutStrStyled(1, 0, "u", StyleDefault.Underline(true, navy))
+		s.PutStrStyled(0, 1, "X", tc.style)
+		s.Show()
+		s.Fini()
+
+		if out := tty.Output(); !strings.Contains(out, "\x1b[2;1H\x1b[m"+tc.want) {
+			t.Errorf("%s: want %q emitted, got %q", tc.name, tc.want, out)
+		}
+	}
+}
+
 func NewMockScreen(t *testing.T, opts ...vt.MockOpt) (vt.MockTerm, Screen) {
 	t.Helper()
 	if runtime.GOOS == "js" {

@@ -866,6 +866,9 @@ func (t *tScreen) emitUnderline(us UnderlineStyle, uc Color) {
 			t.Print(underline)
 			return
 		}
+		if t.Colors() == 0 {
+			uc = ColorDefault // keep the underline, but not its color
+		}
 		// NB: under color should have been reset by sgr0
 		if uc.IsRGB() {
 			r, g, b := uc.RGB()
