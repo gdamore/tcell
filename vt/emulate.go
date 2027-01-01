@@ -57,6 +57,10 @@ type Emulator interface {
 	// FocusEvent is called by a backend to report that focus is gained (true) or lost (false).
 	FocusEvent(bool)
 
+	// ColorSchemeEvent is called by a backend to report that its color scheme
+	// changed. It sends a DSR 997 report if mode 2031 is enabled.
+	ColorSchemeEvent()
+
 	// Drain waits until any queued but not processed input has finished processing.
 	// It also wakes the reader.
 	Drain() error
@@ -279,6 +283,10 @@ func NewEmulator(be Backend, opts ...EmulatorOpt) Emulator {
 		em.localModes[PmMouseMotion] = ModeOff
 		em.localModes[PmMouseSgr] = ModeOff
 		em.localModes[PmFocusReports] = ModeOff
+	}
+
+	if _, ok := be.(ColorScheme); ok {
+		em.localModes[PmColorSchemeReports] = ModeOff
 	}
 
 	if ak, ok := be.(AdvancedKeyboard); ok && ak.IsAdvancedKeyboard() {
@@ -1565,6 +1573,8 @@ func (em *emulator) processCsi(final byte) {
 		em.processCursorStyle(str)
 	case "?W":
 		em.processTabReset(str)
+	case "?n":
+		em.privateDeviceReport(str)
 	case "?h":
 		em.processSetPrivateMode(str)
 	case "?l":
@@ -1653,6 +1663,8 @@ func (em *emulator) processOSC() {
 			}
 		case 8:
 			em.processHyperLink(str)
+		case 10, 11:
+			em.processDefaultColor(num, str)
 		case 52:
 			em.processClipboard(str)
 		}
@@ -1678,6 +1690,51 @@ func (em *emulator) deviceReport(s string) {
 		pos := em.getPosition()
 		em.SendRaw(fmt.Appendf(nil, "\x1b[%d;%dR", pos.Y+1, pos.X+1))
 	default: // ignore
+	}
+}
+
+func (em *emulator) privateDeviceReport(s string) {
+	if s == "996" {
+		em.sendColorScheme()
+	}
+}
+
+func (em *emulator) sendColorScheme() {
+	cs, ok := em.be.(ColorScheme)
+	if !ok {
+		return
+	}
+	scheme := 2
+	if cs.DarkScheme() {
+		scheme = 1
+	}
+	em.SendRaw(fmt.Appendf(nil, "\x1b[?997;%dn", scheme))
+}
+
+func (em *emulator) processDefaultColor(code int, str string) {
+	cs, ok := em.be.(ColorScheme)
+	if !ok || str != "?" {
+		return
+	}
+	var c color.Color
+	switch code {
+	case 10:
+		c = cs.ForegroundColor()
+	case 11:
+		c = cs.BackgroundColor()
+	default:
+		return
+	}
+	r, g, b := c.RGB()
+	if r < 0 {
+		return
+	}
+	em.SendRaw(fmt.Appendf(nil, "\x1b]%d;rgb:%04x/%04x/%04x\x1b\\", code, r*0x101, g*0x101, b*0x101))
+}
+
+func (em *emulator) ColorSchemeEvent() {
+	if pm := em.getPrivateMode(PmColorSchemeReports); pm == ModeOn {
+		em.sendColorScheme()
 	}
 }
 

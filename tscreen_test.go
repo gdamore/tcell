@@ -1202,6 +1202,8 @@ func TestStProfileSkipsUnsupportedOperations(t *testing.T) {
 		vt.PmWin32Input.Query(),
 		queryKittyKbd,
 		queryXTermKbd,
+		vt.PmColorSchemeReports.Query(),
+		queryColorScheme,
 		queryFgColor,
 		queryBgColor,
 		requestExtAttr,
@@ -1272,6 +1274,8 @@ func TestAppleTerminalProfileSkipsStartupQueries(t *testing.T) {
 		vt.PmWin32Input.Query(),
 		queryKittyKbd,
 		queryXTermKbd,
+		vt.PmColorSchemeReports.Query(),
+		queryColorScheme,
 		queryFgColor,
 		queryBgColor,
 		requestExtAttr,
@@ -1496,6 +1500,8 @@ func TestNegotiationDisabledSkipsStartupQueries(t *testing.T) {
 		vt.PmWin32Input.Query(),
 		queryKittyKbd,
 		queryXTermKbd,
+		vt.PmColorSchemeReports.Query(),
+		queryColorScheme,
 		queryFgColor,
 		queryBgColor,
 		requestExtAttr,
@@ -2221,7 +2227,7 @@ func TestTerminalColors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tty := &colorReplyTty{
-				MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}),
+				MockTerm: vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptNoColorScheme{}),
 				fgReply:  tt.fgReply,
 				bgReply:  tt.bgReply,
 			}
@@ -2238,11 +2244,11 @@ func TestTerminalColors(t *testing.T) {
 			if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 				t.Fatalf("Init took %v, expected prompt return via DA1", elapsed)
 			}
-			dc, ok := s.(DefaultColorer)
+			cs, ok := s.(ColorSchemer)
 			if !ok {
-				t.Fatalf("%T does not implement DefaultColorer", s)
+				t.Fatalf("%T does not implement ColorSchemer", s)
 			}
-			if fg, bg := dc.DefaultColors(); fg != tt.wantFg || bg != tt.wantBg {
+			if fg, bg := cs.DefaultColors(); fg != tt.wantFg || bg != tt.wantBg {
 				t.Fatalf("DefaultColors() = (%v, %v), want (%v, %v)", fg, bg, tt.wantFg, tt.wantBg)
 			}
 		})

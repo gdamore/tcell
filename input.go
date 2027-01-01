@@ -1495,6 +1495,15 @@ func (ip *inputParser) handleXTermMode(params []int) {
 	}
 }
 
+func (ip *inputParser) handleColorSchemeReport(pstr string) {
+	switch pstr {
+	case "997;1": // dark
+		ip.post(&eventColorSchemeReport{Scheme: ColorSchemeDark})
+	case "997;2": // light
+		ip.post(&eventColorSchemeReport{Scheme: ColorSchemeLight})
+	}
+}
+
 func (ip *inputParser) handleCsi(mode rune, params []byte, intermediate []byte) {
 
 	// reset state
@@ -1592,6 +1601,10 @@ func (ip *inputParser) handleCsi(mode rune, params []byte, intermediate []byte) 
 		case 'u':
 			if len(intermediate) == 0 {
 				ip.handleKittyMode(P)
+			}
+		case 'n':
+			if len(intermediate) == 0 {
+				ip.handleColorSchemeReport(pstr)
 			}
 		}
 		return
@@ -1840,4 +1853,10 @@ type eventTermColor struct {
 	EventTime
 	Code  int
 	Color color.Color
+}
+
+// eventColorSchemeReport reports a DSR 997 dark/light color scheme notification.
+type eventColorSchemeReport struct {
+	EventTime
+	Scheme ColorScheme
 }

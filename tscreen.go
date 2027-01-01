@@ -207,6 +207,7 @@ const (
 	requestPixelSize  = "\x1b[14t"                    // Text area in pixels, for when the tty does not know it
 	requestPrimaryDA  = "\x1b[c"                      // Request primary device attributes
 	requestExtAttr    = "\x1b[>q"                     // Request extended attribute (emulator name and version)
+	queryColorScheme  = "\x1b[?996n"                  // Query current color scheme (DSR 996 -> reply DSR 997)
 	queryFgColor      = "\x1b]10;?\x1b\\"             // Query default foreground color (OSC 10)
 	queryBgColor      = "\x1b]11;?\x1b\\"             // Query default background color (OSC 11)
 	setClipboard      = "\x1b]52;c;%s\x1b\\"          // Clipboard content is base64
@@ -247,89 +248,98 @@ func NewTerminfoScreenFromTty(tty Tty, opts ...TerminfoScreenOption) (Screen, er
 
 // tScreen represents a screen backed by a terminfo implementation.
 type tScreen struct {
-	tty                Tty
-	h                  int
-	w                  int
-	fini               bool
-	cells              CellBuffer
-	buffering          bool // true if we are collecting writes to buf instead of sending directly to out
-	buf                bytes.Buffer
-	curstyle           Style
-	style              Style
-	resizeQ            chan bool
-	quit               chan struct{}
-	keyQ               chan []byte
-	cx                 int
-	cy                 int
-	cls                bool // clear screen
-	cursorx            int
-	cursory            int
-	acs                map[rune]string
-	charset            string
-	encoder            transform.Transformer // nil for UTF-8
-	asciiSuperset      bool                  // the encoder passes ASCII through unchanged
-	decoder            transform.Transformer
-	fallback           map[rune]string
-	ncolor             int
-	colors             map[color.Color]color.Color
-	palette            []color.Color
-	truecolor          bool
-	noColor            bool
-	legacy             bool
-	hasClipboard       bool // true if OSC 52 reported via DA1
-	answersPrimaryDA   bool // true if the terminal answered DA1 at startup
-	finiOnce           sync.Once
-	initFiniLock       sync.Mutex
-	engageLock         sync.Mutex // held while engaging or disengaging; take it before t's lock
-	enterUrl           string
-	exitUrl            string
-	setWinSize         string
-	cursorStyles       map[CursorStyle]string
-	cursorStyle        CursorStyle
-	cursorColor        color.Color
-	cursorRGB          string
-	cursorFg           string
-	stopQ              chan struct{} // closed to stop mainLoop and the handling of input
-	readStopQ          chan struct{} // closed to stop inputLoop
-	inputDoneQ         chan struct{} // closed when inputLoop returns
-	eventQ             chan Event
-	initQ              chan Event
-	initted            bool
-	running            bool
-	startTime          time.Time
-	wg                 sync.WaitGroup
-	eventWg            sync.WaitGroup
-	mouseFlags         MouseFlags
-	consoleMouse       consoleMouse
-	pasteEnabled       bool
-	focusEnabled       bool
-	setTitle           string
-	saveTitle          string
-	restoreTitle       string
-	title              string
-	setClipboard       string
-	notifyDesktop      string
-	termName           string
-	termVers           string
-	fgColor            atomic.Uint32
-	bgColor            atomic.Uint32
-	term               string // value from $TERM
-	altScreen          bool
-	inlineResize       bool
-	haveMouse          bool
-	haveMouseSgr       bool
-	haveKittyKbd       bool
-	haveWin32Kbd       bool
-	haveXTermKbd       bool
-	forcedKbd          KeyProtocol
-	forceKbd           bool
-	negotiate          bool
-	mouseDisabled      bool
-	advancedKeys       bool
-	controlStringLimit int
-	escapeTimeout      time.Duration
-	input              *inputParser
-	compat             struct {
+	tty                     Tty
+	h                       int
+	w                       int
+	fini                    bool
+	cells                   CellBuffer
+	buffering               bool // true if we are collecting writes to buf instead of sending directly to out
+	buf                     bytes.Buffer
+	curstyle                Style
+	style                   Style
+	resizeQ                 chan bool
+	quit                    chan struct{}
+	keyQ                    chan []byte
+	cx                      int
+	cy                      int
+	cls                     bool // clear screen
+	cursorx                 int
+	cursory                 int
+	acs                     map[rune]string
+	charset                 string
+	encoder                 transform.Transformer // nil for UTF-8
+	asciiSuperset           bool                  // the encoder passes ASCII through unchanged
+	decoder                 transform.Transformer
+	fallback                map[rune]string
+	ncolor                  int
+	colors                  map[color.Color]color.Color
+	palette                 []color.Color
+	truecolor               bool
+	noColor                 bool
+	legacy                  bool
+	hasClipboard            bool // true if OSC 52 reported via DA1
+	answersPrimaryDA        bool // true if the terminal answered DA1 at startup
+	finiOnce                sync.Once
+	initFiniLock            sync.Mutex
+	engageLock              sync.Mutex // held while engaging or disengaging; take it before t's lock
+	enterUrl                string
+	exitUrl                 string
+	setWinSize              string
+	cursorStyles            map[CursorStyle]string
+	cursorStyle             CursorStyle
+	cursorColor             color.Color
+	cursorRGB               string
+	cursorFg                string
+	stopQ                   chan struct{} // closed to stop mainLoop and the handling of input
+	readStopQ               chan struct{} // closed to stop inputLoop
+	inputDoneQ              chan struct{} // closed when inputLoop returns
+	eventQ                  chan Event
+	initQ                   chan Event
+	initted                 bool
+	running                 bool
+	startTime               time.Time
+	wg                      sync.WaitGroup
+	eventWg                 sync.WaitGroup
+	mouseFlags              MouseFlags
+	consoleMouse            consoleMouse
+	pasteEnabled            bool
+	focusEnabled            bool
+	setTitle                string
+	saveTitle               string
+	restoreTitle            string
+	title                   string
+	setClipboard            string
+	notifyDesktop           string
+	termName                string
+	termVers                string
+	fgColor                 atomic.Uint32
+	bgColor                 atomic.Uint32
+	colorScheme             atomic.Int32
+	initDone                atomic.Bool
+	csGen                   atomic.Uint64 // odd while engaged, even while disengaged
+	csResumeProbe           atomic.Bool
+	csQueryQ                chan colorSchemeQuery
+	csSentQ                 chan colorSchemeSent
+	csCancelQ               chan struct{}
+	colorSchemeQueryTimeout time.Duration // override for tests; 0 uses defaultColorSchemeQueryTimeout
+	term                    string        // value from $TERM
+	altScreen               bool
+	inlineResize            bool
+	colorSchemeReports      bool
+	haveMouse               bool
+	haveMouseSgr            bool
+	haveKittyKbd            bool
+	haveWin32Kbd            bool
+	haveXTermKbd            bool
+	forcedKbd               KeyProtocol
+	forceKbd                bool
+	negotiate               bool
+	mouseDisabled           bool
+	advancedKeys            bool
+	controlStringLimit      int
+	escapeTimeout           time.Duration
+	input                   *inputParser
+	compat                  struct {
 		mouseUnsupported         bool
 		mousePixelUnsupported    bool
 		focusUnsupported         bool
@@ -512,6 +522,9 @@ func (t *tScreen) Init() error {
 	t.quit = make(chan struct{})
 	t.initQ = make(chan Event, 32)
 	t.eventQ = make(chan Event, 128)
+	t.csQueryQ = make(chan colorSchemeQuery, 1)
+	t.csSentQ = make(chan colorSchemeSent, 1)
+	t.csCancelQ = make(chan struct{}, 1)
 	t.input = newInputParser(t.filterEvents())
 	t.input.advanced = t.advancedKeys
 	t.input.controlStringMax = t.controlStringLimit
@@ -586,6 +599,8 @@ func (t *tScreen) processInitQ() {
 				switch ev.Mode {
 				case vt.PmResizeReports:
 					t.inlineResize = ev.Status.Changeable()
+				case vt.PmColorSchemeReports:
+					t.colorSchemeReports = ev.Status.Changeable()
 				case vt.PmMouseSgr:
 					t.haveMouseSgr = ev.Status.Changeable()
 				case vt.PmMouseButton:
@@ -602,35 +617,95 @@ func (t *tScreen) processInitQ() {
 	}
 }
 
+func (t *tScreen) colorSchemeTimeout() time.Duration {
+	if t.colorSchemeQueryTimeout > 0 {
+		return t.colorSchemeQueryTimeout
+	}
+	return defaultColorSchemeQueryTimeout
+}
+
+func (t *tScreen) colorSchemeGen() (uint64, bool) {
+	gen := t.csGen.Load()
+	return gen, gen&1 == 1
+}
+
+func (t *tScreen) enqueueColorSchemeQuery(req colorSchemeQuery) {
+	// Only filterEvents sends on csQueryQ, so draining any unsent buffered
+	// query first keeps this strictly non-blocking.
+	select {
+	case <-t.csQueryQ:
+	default:
+	}
+	t.csQueryQ <- req
+}
+
+func (t *tScreen) sendColorSchemeQuery(req colorSchemeQuery) {
+	t.Lock()
+	if !t.running || t.fini || t.csGen.Load() != req.gen {
+		t.Unlock()
+		return
+	}
+	if req.needFg {
+		t.Print(queryFgColor)
+	}
+	if req.needBg {
+		t.Print(queryBgColor)
+	}
+	t.Unlock()
+
+	// Only the worker sends on csSentQ, so draining any stale buffered
+	// notification keeps this strictly non-blocking.
+	select {
+	case <-t.csSentQ:
+	default:
+	}
+	t.csSentQ <- colorSchemeSent{gen: req.gen, seq: req.seq}
+}
+
 func (t *tScreen) filterEvents() chan Event {
 	inQ := make(chan Event, 128)
-	t.eventWg.Add(1)
+	t.eventWg.Add(2)
 	go func() {
 		defer t.eventWg.Done()
+		for {
+			select {
+			case req := <-t.csQueryQ:
+				t.sendColorSchemeQuery(req)
+			case <-t.quit:
+				return
+			}
+		}
+	}()
+	go func() {
+		defer t.eventWg.Done()
+		cs := &colorSchemeTracker{screen: t}
+		defer cs.stop()
 		for {
 			var ev Event
 			select {
 			case ev = <-inQ:
+			case sent := <-t.csSentQ:
+				cs.onSent(sent)
+				continue
+			case <-t.csCancelQ:
+				cs.syncGen()
+				continue
+			case <-cs.timeout:
+				cs.onTimeout()
+				continue
 			case <-t.quit:
 				return
 			}
 			switch ev := ev.(type) {
 			case *eventTermColor:
-				// Store directly instead of via initQ so a burst of color
-				// replies cannot fill initQ and displace DA1. Keep the first
-				// reply per code so DefaultColors stays stable after Init.
-				switch ev.Code {
-				case 10:
-					t.fgColor.CompareAndSwap(0, uint32(ev.Color))
-				case 11:
-					t.bgColor.CompareAndSwap(0, uint32(ev.Color))
-				}
+				cs.handleColor(ev.Code, ev.Color)
+			case *eventColorSchemeReport:
+				cs.handleReport(ev.Scheme)
 			case *eventTermName, *eventPrimaryAttributes, *eventPrivateMode, *eventKittyKbdMode, *eventXTermKbdMode:
 				select {
 				case t.initQ <- ev:
 				default:
 				}
-
 			default:
 				select {
 				case t.eventQ <- ev:
@@ -1828,6 +1903,7 @@ func (t *tScreen) engageLocked() error {
 	go t.inputLoop(stopQ, readStopQ, inputDoneQ)
 	go t.mainLoop(stopQ)
 
+	wasInitted := t.initted
 	if !t.initted {
 		// macOS Terminal.app is brain damaged
 		// https://garrett.damore.org/2025/12/macos-terminal-still-missing-mark-apple.html
@@ -1851,6 +1927,8 @@ func (t *tScreen) engageLocked() error {
 				}
 			}
 			if !t.legacy {
+				t.Print(vt.PmColorSchemeReports.Query())
+				t.Print(queryColorScheme)
 				t.Print(queryFgColor)
 				t.Print(queryBgColor)
 			}
@@ -1887,6 +1965,8 @@ func (t *tScreen) engageLocked() error {
 	}
 
 	t.running = true
+	t.csGen.Add(1)
+	t.initDone.Store(true)
 	ws, err := t.tty.WindowSize()
 	if err == nil && ws.Width != 0 && ws.Height != 0 {
 		// Keep the remembered size in step with the buffer: the terminal may
@@ -1922,6 +2002,13 @@ func (t *tScreen) engageLocked() error {
 	} else {
 		t.tty.NotifyResize(t.resizeQ)
 	}
+	if t.colorSchemeReports {
+		t.Print(vt.PmColorSchemeReports.Enable())
+		if wasInitted {
+			t.csResumeProbe.Store(true)
+			t.Print(queryColorScheme)
+		}
+	}
 	return nil
 }
 
@@ -1951,10 +2038,19 @@ func (t *tScreen) disengageStart() bool {
 	}
 
 	t.running = false
+	t.csGen.Add(1)
+	t.csResumeProbe.Store(false)
+	select {
+	case t.csCancelQ <- struct{}{}:
+	default:
+	}
 	if t.inlineResize {
 		t.Print(vt.PmResizeReports.Disable())
 	} else {
 		t.tty.NotifyResize(nil)
+	}
+	if t.colorSchemeReports {
+		t.Print(vt.PmColorSchemeReports.Disable())
 	}
 	close(t.stopQ)
 	return true
@@ -2127,6 +2223,10 @@ func (t *tScreen) Terminal() (string, string) {
 	t.Lock()
 	defer t.Unlock()
 	return t.termName, t.termVers
+}
+
+func (t *tScreen) ColorScheme() ColorScheme {
+	return ColorScheme(t.colorScheme.Load())
 }
 
 func (t *tScreen) DefaultColors() (color.Color, color.Color) {

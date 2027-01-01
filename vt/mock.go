@@ -147,6 +147,12 @@ func (mt *mockTerm) FocusEvent(focused bool) {
 	mt.em.FocusEvent(focused)
 }
 
+// SetColorScheme implements MockTerm.SetColorScheme.
+func (mt *mockTerm) SetColorScheme(dark bool, fg, bg color.Color) {
+	mt.mb.SetColorScheme(dark, fg, bg)
+	mt.em.ColorSchemeEvent()
+}
+
 // GetTitle returns the current window title.
 func (mt *mockTerm) GetTitle() string {
 	return mt.mb.GetTitle()
@@ -219,6 +225,11 @@ type MockTerm interface {
 	// Inject a focus event.
 	FocusEvent(bool)
 
+	// SetColorScheme changes the terminal's reported color scheme and default
+	// foreground and background colors (for DSR 996/997 and OSC 10/11 queries),
+	// sending a DSR 997 report if mode 2031 is enabled.
+	SetColorScheme(dark bool, fg, bg color.Color)
+
 	// GetTitle obtains the current window title.
 	GetTitle() string
 
@@ -237,24 +248,53 @@ type MockTerm interface {
 	SetLayout(*Layout)
 }
 
-type noMockBlit struct {
+type mockBackendCaps interface {
 	MockBackend
-	Blit struct{} // prevents use as Blitter
+	Beeper
+	Resizer
+	Titler
+	Mouser
+}
+
+type noMockBlit struct {
+	mockBackendCaps
+	ColorScheme
+}
+
+type noMockColorScheme struct {
+	mockBackendCaps
+	Blitter
+}
+
+type noMockBlitNoColorScheme struct {
+	mockBackendCaps
 }
 
 // NewMockTerm gives a mock terminal emulator.
 func NewMockTerm(opts ...MockOpt) MockTerm {
 	mt := &mockTerm{}
-	mt.mb = NewMockBackend(opts...)
-	var be MockBackend = mt.mb
+	mb := newMockBackend(opts...)
+	mt.mb = mb
+	var noBlit, noColorScheme bool
 	emOpts := []EmulatorOpt{}
 	for _, o := range opts {
 		switch o.(type) {
 		case MockOptNoBlit:
-			be = &noMockBlit{be, struct{}{}}
+			noBlit = true
+		case MockOptNoColorScheme:
+			noColorScheme = true
 		case MockOpt8BitControls:
 			emOpts = append(emOpts, EmulatorOpt8BitControls{})
 		}
+	}
+	var be Backend = mb
+	switch {
+	case noBlit && noColorScheme:
+		be = &noMockBlitNoColorScheme{mb}
+	case noBlit:
+		be = &noMockBlit{mb, mb}
+	case noColorScheme:
+		be = &noMockColorScheme{mb, mb}
 	}
 	mt.em = NewEmulator(be, emOpts...)
 	mt.em.SetId("TCellMock", "1.0")
@@ -290,6 +330,10 @@ type MockBackend interface {
 	// GetClipboard returns the clipboard (copy buffer).
 	GetClipboard() []byte
 
+	// SetColorScheme sets the reported color scheme and default foreground and
+	// background colors for DSR 996/997 and OSC 10/11 queries.
+	SetColorScheme(dark bool, fg, bg color.Color)
+
 	// IsAdvancedKeyboard returns true, as we always support the full keyboard protocol.
 	IsAdvancedKeyboard() bool
 }
@@ -313,6 +357,7 @@ type mockBackend struct {
 	title        string
 	clipboard    []byte
 	cursor       CursorStyle
+	light        bool // true for light color scheme (default is dark)
 	lock         sync.Mutex
 }
 
@@ -631,6 +676,36 @@ func (mb *mockBackend) GetClipboard() []byte {
 	return mb.clipboard
 }
 
+// ForegroundColor implements ColorScheme.
+func (mb *mockBackend) ForegroundColor() color.Color {
+	mb.lock.Lock()
+	defer mb.lock.Unlock()
+	return mb.defaultStyle.Fg()
+}
+
+// BackgroundColor implements ColorScheme.
+func (mb *mockBackend) BackgroundColor() color.Color {
+	mb.lock.Lock()
+	defer mb.lock.Unlock()
+	return mb.defaultStyle.Bg()
+}
+
+// DarkScheme implements ColorScheme.
+func (mb *mockBackend) DarkScheme() bool {
+	mb.lock.Lock()
+	defer mb.lock.Unlock()
+	return !mb.light
+}
+
+// SetColorScheme sets the reported color scheme and default foreground and
+// background colors for DSR 996/997 and OSC 10/11 queries.
+func (mb *mockBackend) SetColorScheme(dark bool, fg, bg color.Color) {
+	mb.lock.Lock()
+	defer mb.lock.Unlock()
+	mb.light = !dark
+	mb.defaultStyle = mb.defaultStyle.WithFg(fg).WithBg(bg)
+}
+
 // IsAdvancedKeyboard returns true - we always implement
 // the raw keyboard protocol.
 func (mb *mockBackend) IsAdvancedKeyboard() bool { return true }
@@ -654,6 +729,11 @@ type MockOptNoBlit struct{}
 
 func (MockOptNoBlit) SetMockOpt(mb *mockBackend) {}
 
+// MockOptNoColorScheme suppresses the ColorScheme interface.
+type MockOptNoColorScheme struct{}
+
+func (MockOptNoColorScheme) SetMockOpt(mb *mockBackend) {}
+
 // MockOpt8BitControls enables raw 8-bit and UTF-8 encoded C1 controls in the
 // emulator. The default is to accept only 7-bit ESC-prefixed controls.
 type MockOpt8BitControls struct{}
@@ -663,6 +743,10 @@ func (MockOpt8BitControls) SetMockOpt(mb *mockBackend) {}
 // NewMockBackend returns a MockBackend modified by the given options.
 // The default is a fully featured 256-color backend with initial size 80x24.
 func NewMockBackend(options ...MockOpt) MockBackend {
+	return newMockBackend(options...)
+}
+
+func newMockBackend(options ...MockOpt) *mockBackend {
 	mb := &mockBackend{
 		size:         Coord{X: 80, Y: 24},
 		colors:       256,
