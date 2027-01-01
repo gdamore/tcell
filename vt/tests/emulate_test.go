@@ -2512,6 +2512,46 @@ func TestCursorMoveZeroParam(t *testing.T) {
 	}
 }
 
+// TestControlInSequence checks control characters in the middle of an escape
+// sequence. Most are obeyed at once and the sequence continues, which vttest
+// checks too. ESC starts a new sequence, CAN and SUB end the current one.
+func TestControlInSequence(t *testing.T) {
+	cases := []struct {
+		name string
+		seq  string
+		want vt.Coord
+		text string // printed where the cursor was
+	}{
+		{"BS in CUF", "\033[2\bC", vt.Coord{X: 4, Y: 1}, ""},
+		{"CR in CUF", "\033[\r2C", vt.Coord{X: 2, Y: 1}, ""},
+		{"VT in CUU", "\033[1\vA", vt.Coord{X: 3, Y: 1}, ""},
+		{"CR in CUP", "\033[3\r;5H", vt.Coord{X: 4, Y: 2}, ""},
+		{"CR after ESC", "\033\r[2C", vt.Coord{X: 2, Y: 1}, ""},
+		{"CR in a character set", "\033(\rB", vt.Coord{X: 0, Y: 1}, ""},
+		{"ESC in CUF", "\033[2\033[1C", vt.Coord{X: 4, Y: 1}, ""},
+		{"ESC after ESC", "\033\033[2C", vt.Coord{X: 5, Y: 1}, ""},
+		{"ESC in a character set", "\033(\033[2C", vt.Coord{X: 5, Y: 1}, ""},
+		{"CAN in CUF", "\033[2\030C", vt.Coord{X: 4, Y: 1}, "C"},
+		{"SUB in CUF", "\033[2\032C", vt.Coord{X: 4, Y: 1}, "C"},
+		{"CAN after ESC", "\033\030D", vt.Coord{X: 4, Y: 1}, "D"},
+		{"SUB after ESC", "\033\032D", vt.Coord{X: 4, Y: 1}, "D"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+			defer MustClose(t, term)
+			MustStart(t, term)
+			WriteF(t, term, "\033[2;4H")
+			WriteF(t, term, "%s", tc.seq)
+			CheckPos(t, term, tc.want.X, tc.want.Y)
+			CheckContent(t, term, 3, 1, tc.text)
+			if n := term.Bells(); n != 0 {
+				t.Errorf("the bell rang %d times", n)
+			}
+		})
+	}
+}
+
 func TestScrollAcrossWideCharacters(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string

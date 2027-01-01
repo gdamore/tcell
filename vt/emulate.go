@@ -446,8 +446,34 @@ func (em *emulator) inbInit(b byte) {
 	}
 }
 
+// inbControl handles a control character in the middle of an escape sequence, and
+// reports whether b is one. ESC starts a new sequence. CAN and SUB end the current one.
+// Any other control takes effect at once, and the sequence continues after it.
+func (em *emulator) inbControl(b byte) bool {
+	if b >= ' ' {
+		return false
+	}
+	switch b {
+	case 0x18, 0x1a: // CAN, SUB
+		em.inb = em.inbInit
+		em.lastIndex = 0
+	case 0x1b: // ESC
+		em.inb = em.inbInit
+		em.inbInit(b)
+	default:
+		seq := em.inBuf
+		em.inBuf = &bytes.Buffer{} // inbInit resets it
+		em.inbInit(b)
+		em.inBuf = seq
+	}
+	return true
+}
+
 // inbEsc processes the next byte after an escape character is seen.
 func (em *emulator) inbEsc(b byte) {
+	if em.inbControl(b) {
+		return
+	}
 
 	// By default, reset to init state. Other states will be set explicitly as needed.
 	em.inb = em.inbInit
@@ -508,7 +534,10 @@ func (em *emulator) inbNF(b byte) {
 		em.inBuf.WriteByte(b)
 		return
 	}
-	if b < 0x20 || b > 0x7E { // not a valid sequence
+	if em.inbControl(b) {
+		return
+	}
+	if b > 0x7E { // not a valid sequence
 		em.beep()
 		em.inb = em.inbInit
 		return
@@ -567,7 +596,7 @@ func (em *emulator) inbCSI(b byte) {
 	} else if b >= 0x40 && (b <= 0x7F) {
 		em.inb = em.inbInit
 		em.processCsi(b)
-	} else {
+	} else if !em.inbControl(b) {
 		// error state
 		em.beep()
 		em.inb = em.inbInit
