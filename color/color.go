@@ -1168,14 +1168,14 @@ func PaletteColor(index int) Color {
 }
 
 // FromImageColor converts an image/color.Color into Color.
-// The alpha value is limited to just zero and non-zero, so it should
-// be tracked separately if full detail is needed. (A zero alpha
-// becomes the default color, which means no color change at all.)
+// Fully transparent colors map to Default. For nonzero alpha, it uses
+// the unpremultiplied RGB values without blending against a background.
 func FromImageColor(imageColor ic.Color) Color {
-	r, g, b, a := imageColor.RGBA()
-	if a == 0 {
+	// RGBA returns premultiplied channels. Recover the original color
+	// before discarding non-zero alpha.
+	c := ic.NRGBA64Model.Convert(imageColor).(ic.NRGBA64)
+	if c.A == 0 {
 		return Default
 	}
-	// NOTE image/color.Color RGB values range is [0, 0xFFFF] as uint32
-	return NewRGBColor(int32(r>>8), int32(g>>8), int32(b>>8))
+	return NewRGBColor(int32(c.R>>8), int32(c.G>>8), int32(c.B>>8))
 }
