@@ -219,6 +219,13 @@ type Cell struct {
 	W int    // Display width (0, 1, or 2)
 }
 
+// ControlStringLimit caps the payload an emulator buffers while it waits for
+// the terminator of a CSI, OSC, DCS, PM or APC sequence. A program that never
+// sends the terminator would otherwise grow that buffer without bound. The
+// input parser in the tcell package uses the same limit for the strings it
+// receives from the terminal.
+const ControlStringLimit = 64 * 1024
+
 // EmulatorOpt configures an Emulator.
 type EmulatorOpt interface {
 	setEmulatorOpt(*emulator)
@@ -308,6 +315,8 @@ type emulator struct {
 	readQ          chan any // queues data from emulator to application
 	be             Backend
 	inBuf          *bytes.Buffer // buffer queued for input
+	discardString  bool          // drop the rest of an over-limit control string
+	prevEsc        bool          // previous byte in a control string was ESC
 	inb            func(byte)    // input byte function (faster than state switch)
 	style          Style
 	defaultStyle   Style
@@ -559,13 +568,38 @@ func (em *emulator) inbNF(b byte) {
 }
 
 // inbCSI handles bytes that are part of a CSI based sequence.
+// appendControl adds one byte of a control sequence to the input buffer. Once
+// the payload reaches ControlStringLimit the buffer is dropped and the rest of
+// the sequence is discarded until its terminator, so a program that never
+// terminates a string cannot grow the buffer without bound.
+func (em *emulator) appendControl(b byte) {
+	if em.discardString {
+		return
+	}
+	if em.inBuf.Len() >= ControlStringLimit {
+		em.inBuf.Reset()
+		em.discardString = true
+		em.beep()
+		return
+	}
+	em.inBuf.WriteByte(b)
+}
+
+// endControl resets the control-string bookkeeping once a terminator has been
+// seen.
+func (em *emulator) endControl() {
+	em.discardString = false
+	em.prevEsc = false
+}
+
 func (em *emulator) inbCSI(b byte) {
 	if (b >= 0x30) && (b <= 0x3F) {
-		em.inBuf.WriteByte(b) // parameter bytes
+		em.appendControl(b) // parameter bytes
 	} else if (b >= 0x20) && (b <= 0x2F) {
-		em.inBuf.WriteByte(b) // intermediate bytes
+		em.appendControl(b) // intermediate bytes
 	} else if b >= 0x40 && (b <= 0x7F) {
 		em.inb = em.inbInit
+		em.endControl()
 		em.processCsi(b)
 	} else {
 		// error state
@@ -580,26 +614,37 @@ func (em *emulator) inbOSC(b byte) {
 		return
 	}
 
+	prevEsc := b == 0x1b
 	switch b {
 	case 0x9c:
 		if em.c1Enabled {
 			em.inb = em.inbInit
+			em.endControl()
 			em.processOSC()
 		}
 	case 0x07:
 		em.inb = em.inbInit
+		em.endControl()
 		em.processOSC()
 	case '\\':
-		if buf := em.inBuf.Bytes(); len(buf) > 0 && buf[len(buf)-1] == 0x1b {
+		if em.discardString {
+			if em.prevEsc {
+				em.inb = em.inbInit
+				em.endControl()
+				em.processOSC()
+			}
+		} else if buf := em.inBuf.Bytes(); len(buf) > 0 && buf[len(buf)-1] == 0x1b {
 			em.inb = em.inbInit
 			em.inBuf.Truncate(em.inBuf.Len() - 1)
+			em.endControl()
 			em.processOSC()
 		} else {
-			em.inBuf.WriteByte(b)
+			em.appendControl(b)
 		}
 	default:
-		em.inBuf.WriteByte(b)
+		em.appendControl(b)
 	}
+	em.prevEsc = prevEsc
 }
 
 // inbStr handles PM, SOS, and any other string we want to consume and discard.
@@ -608,23 +653,33 @@ func (em *emulator) inbStr(b byte) {
 		return
 	}
 
+	prevEsc := b == 0x1b
 	switch b {
 	case 0x9c:
 		if em.c1Enabled {
 			em.inb = em.inbInit
+			em.endControl()
 		}
 	case 0x07:
 		em.inb = em.inbInit
+		em.endControl()
 	case '\\':
-		if buf := em.inBuf.Bytes(); len(buf) > 0 && buf[len(buf)-1] == 0x1b {
+		if em.discardString {
+			if em.prevEsc {
+				em.inb = em.inbInit
+				em.endControl()
+			}
+		} else if buf := em.inBuf.Bytes(); len(buf) > 0 && buf[len(buf)-1] == 0x1b {
 			em.inb = em.inbInit
 			em.inBuf.Truncate(em.inBuf.Len() - 1)
+			em.endControl()
 		} else {
-			em.inBuf.WriteByte(b)
+			em.appendControl(b)
 		}
 	default:
-		em.inBuf.WriteByte(b)
+		em.appendControl(b)
 	}
+	em.prevEsc = prevEsc
 }
 
 func (em *emulator) inbStringC1(b byte, done func()) bool {
@@ -639,7 +694,7 @@ func (em *emulator) inbStringC1(b byte, done func()) bool {
 			}
 			return true
 		}
-		em.inBuf.WriteByte(0xc2)
+		em.appendControl(0xc2)
 	}
 	if b == 0xc2 {
 		em.c1Prefix = true
