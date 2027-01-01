@@ -1569,6 +1569,10 @@ func (t *tScreen) inputLoop(stopQ, readStopQ, doneQ chan struct{}) {
 			}()
 			select {
 			case <-readStopQ:
+				// disengage stops the tty right after closing readStopQ, which
+				// wakes the read. Wait for it so that it cannot still be running
+				// when the tty is started again.
+				<-readDone
 				return
 			case <-readDone:
 			}
@@ -1579,6 +1583,12 @@ func (t *tScreen) inputLoop(stopQ, readStopQ, doneQ chan struct{}) {
 			t.Lock()
 			running := t.running
 			t.Unlock()
+			select {
+			case <-readStopQ:
+				// the read failed because disengage stopped the tty
+				running = false
+			default:
+			}
 			if running {
 				select {
 				case t.eventQ <- NewEventError(e):
@@ -2006,9 +2016,9 @@ func (t *tScreen) disengageFinish() {
 	t.awaitTerminal()
 	close(t.readStopQ)
 	_ = t.tty.Drain()
-	<-t.inputDoneQ
-
+	// Stop wakes a blocked read, which inputLoop waits for before it returns.
 	_ = t.tty.Stop()
+	<-t.inputDoneQ
 }
 
 // awaitTerminal waits until the terminal has answered a primary device
