@@ -454,7 +454,10 @@ func (em *emulator) inbControl(b byte) bool {
 		return false
 	}
 	switch b {
-	case 0x18, 0x1a, 0x1b: // CAN, SUB, ESC
+	case 0x18, 0x1a: // CAN, SUB
+		em.inb = em.inbInit
+		em.lastIndex = 0
+	case 0x1b: // ESC
 		em.inb = em.inbInit
 		em.inbInit(b)
 	default:

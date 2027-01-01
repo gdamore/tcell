@@ -2534,6 +2534,7 @@ func TestControlInSequence(t *testing.T) {
 		{"CAN in CUF", "\033[2\030C", vt.Coord{X: 4, Y: 1}, "C"},
 		{"SUB in CUF", "\033[2\032C", vt.Coord{X: 4, Y: 1}, "C"},
 		{"CAN after ESC", "\033\030D", vt.Coord{X: 4, Y: 1}, "D"},
+		{"SUB after ESC", "\033\032D", vt.Coord{X: 4, Y: 1}, "D"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2544,6 +2545,9 @@ func TestControlInSequence(t *testing.T) {
 			WriteF(t, term, "%s", tc.seq)
 			CheckPos(t, term, tc.want.X, tc.want.Y)
 			CheckContent(t, term, 3, 1, tc.text)
+			if n := term.Bells(); n != 0 {
+				t.Errorf("the bell rang %d times", n)
+			}
 		})
 	}
 }
