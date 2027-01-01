@@ -458,9 +458,10 @@ func (em *emulator) inbControl(b byte) bool {
 		em.inb = em.inbInit
 		em.inbInit(b)
 	default:
-		seq := em.inBuf.String()
-		em.inbInit(b) // resets the buffer
-		em.inBuf.WriteString(seq)
+		seq := em.inBuf
+		em.inBuf = &bytes.Buffer{} // inbInit resets it
+		em.inbInit(b)
+		em.inBuf = seq
 	}
 	return true
 }
