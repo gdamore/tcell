@@ -2542,3 +2542,96 @@ func TestScrollAcrossWideCharacters(t *testing.T) {
 		})
 	}
 }
+
+// TestNELMargins checks that NEL (ESC E) respects left/right margins for both
+// horizontal cursor placement and scrolling at the bottom margin.
+func TestNELMargins(t *testing.T) {
+	t.Run("cursor placement", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			margins       bool
+			startX, wantX Col
+		}{
+			{"inside margins", true, 4, 2},
+			{"at left margin", true, 2, 2},
+			{"past right margin", true, 7, 2},
+			{"before left margin", true, 1, 0},
+			{"without margins", false, 4, 0},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 5})
+				defer MustClose(t, term)
+				MustStart(t, term)
+
+				if tc.margins {
+					WriteF(t, term, "\033[?69h\033[3;6s") // margins at columns 3 and 6
+				}
+				WriteF(t, term, "\033[2;%dH", tc.startX+1)
+				CheckPos(t, term, tc.startX, 1)
+				WriteF(t, term, "\033E")
+				CheckPos(t, term, tc.wantX, 2)
+			})
+		}
+	})
+
+	t.Run("bottom margin scrolling", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			startX, wantX Col
+			wantScroll    bool
+		}{
+			{"inside margins scrolls", 4, 2, true},
+			{"before left margin does not scroll", 0, 0, false},
+			{"past right margin does not scroll", 7, 2, false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 5})
+				defer MustClose(t, term)
+				MustStart(t, term)
+
+				WriteF(t, term, "\033[1;1H\033[0J")
+				WriteF(t, term, "\033[?69h\033[1;3r\033[3;6s")
+				WriteF(t, term, "\033[3;3HA")
+				WriteF(t, term, "\033[3;1HL")
+				WriteF(t, term, "\033[3;7HR")
+				WriteF(t, term, "\033[3;%dH", tc.startX+1)
+				WriteF(t, term, "\033E")
+
+				CheckPos(t, term, tc.wantX, 2)
+				CheckContent(t, term, 0, 2, "L")
+				CheckContent(t, term, 6, 2, "R")
+				if tc.wantScroll {
+					CheckContent(t, term, 2, 1, "A")
+					CheckContent(t, term, 2, 2, "")
+				} else {
+					CheckContent(t, term, 2, 1, "")
+					CheckContent(t, term, 2, 2, "A")
+				}
+			})
+		}
+	})
+}
+
+// TestAutoWrapMarginsBeyondAtBottomMargin checks that wrapping at the right
+// edge of the screen while outside the right margin on the bottom margin does
+// not scroll the scrolling region.
+func TestAutoWrapMarginsBeyondAtBottomMargin(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 8, Y: 4})
+	defer MustClose(t, term)
+	MustStart(t, term)
+
+	WriteF(t, term, "\033[1;1H\033[0J")
+	WriteF(t, term, "\033[?7h")
+	WriteF(t, term, "\033[?69h\033[1;3r\033[3;6s")
+	WriteF(t, term, "\033[3;3HA")
+	WriteF(t, term, "\033[3;7HXYZ")
+
+	CheckContent(t, term, 2, 1, "")
+	CheckContent(t, term, 2, 2, "A")
+	CheckContent(t, term, 6, 2, "X")
+	CheckContent(t, term, 7, 2, "Y")
+	CheckContent(t, term, 0, 2, "Z")
+	CheckPos(t, term, 1, 2)
+}

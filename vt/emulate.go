@@ -1762,15 +1762,12 @@ func (em *emulator) moveRight() {
 	}
 }
 
-// nextLine is like CNL with 1, but it optionally also scrolls.
+// nextLine implements NEL (Next Line): move down one line, scrolling if at the
+// bottom margin within the left and right margins, and return to the left
+// margin (or column 0 if left of the left margin).
 func (em *emulator) nextLine() {
-	em.autoWrap = false
-	if em.pos.Y == em.botMargin {
-		em.scrollUp()
-	}
-	em.moveDown()
-	em.pos.X = 0
-	em.setPosition(em.pos)
+	em.processIndex()
+	em.processCarriageReturn()
 }
 
 // blit performs a data move operation.  It does ignores margins.
@@ -2071,13 +2068,15 @@ func (em *emulator) putRune(r rune) {
 	if em.autoWrap || (autoMargin && limit < dim.X && pos.X+Col(w) > limit) {
 		// Wrapping at the right margin continues at the left margin; wrapping at the
 		// edge of the screen, from right of the margins, at the first column.
-		x := em.pos.X
-		em.nextLine()
-		if x >= em.ltMargin && x <= em.rtMargin {
-			em.pos.X = em.ltMargin
-			em.setPosition(em.pos)
-		}
+		x := pos.X
+		em.processIndex()
 		pos = em.getPosition()
+		if x >= em.ltMargin && x <= em.rtMargin {
+			pos.X = em.ltMargin
+		} else {
+			pos.X = 0
+		}
+		em.setPosition(pos)
 	}
 
 	if autoMargin && pos.X+Col(w) >= em.wrapLimit(pos.X) {
